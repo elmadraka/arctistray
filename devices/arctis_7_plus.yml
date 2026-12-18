@@ -51,7 +51,7 @@ device:
       battery:
         level:
           offset: 2
-          min: 0x01
+          min: 0x00
           max: 0x04
 
         status:
@@ -73,10 +73,12 @@ device:
           max: 100
 
       # Battery:
-      # - 0x02, 0x03 and 0x04 have been correlated with
-      #   SteelSeries GG battery levels.
-      # - 0x00 and 0x01 have been observed or allowed, but
-      #   their exact meaning has not been established.
+      # - 0x00: critically low; observed with red LED and
+      #   low-battery warning.
+      # - 0x01: meaning not yet confirmed.
+      # - 0x02: 50% correlated with SteelSeries GG.
+      # - 0x03: 75% correlated with SteelSeries GG.
+      # - 0x04: 100% correlated with SteelSeries GG.
       #
       # Charging status:
       # - 0x01: charging observed.
@@ -138,7 +140,7 @@ device:
 
         level:
           offset: 1
-          min: 0x01
+          min: 0x00
           max: 0x04
 
       headset:
@@ -158,9 +160,12 @@ device:
           disconnected: 0x03
 
       # Battery:
-      # - B7 02, B7 03 and B7 04 have been captured.
-      # - These values correlate with IF3 readings and GG battery levels.
-      # - Notification frequency and triggering conditions are unknown.
+      # - B7 00: observed; critical-low interpretation based
+      #   on IF3 correlation, not independently confirmed.
+      # - B7 02, B7 03 and B7 04 correlate with IF3 readings
+      #   and SteelSeries GG battery levels.
+      # - Notification frequency and triggering conditions
+      #   are unknown.
       #
       # Headset power:
       # - B9 03: headset powered on.
