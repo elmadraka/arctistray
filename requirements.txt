@@ -1,0 +1,5 @@
+comtypes==1.5.0
+hidapi==0.15.0
+pycaw==20260927
+PySide6==6.12.0
+PyYAML==6.0.3

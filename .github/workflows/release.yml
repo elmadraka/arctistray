@@ -1,0 +1,45 @@
+name: Build and Release ArctisTray
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.14.0"
+
+      - name: Install dependencies
+        run: python -m pip install -r requirements-dev.txt
+
+      - name: Run tests
+        run: python -m pytest
+
+      - name: Build executable
+        run: python -m PyInstaller --clean ArctisTray.spec
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: pwsh
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $options = @("--verify-tag", "--generate-notes")
+
+          if ($tag.Contains("-")) {
+            $options += "--prerelease"
+          }
+
+          gh release create $tag "dist/ArctisTray.exe" @options
