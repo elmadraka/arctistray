@@ -289,6 +289,7 @@ class TestIF3StatusParsing:
     assert result == {
       "status": {
         "headset": "on",
+        "battery_level": 0,
         "mixdial_game": 0,
         "mixdial_chat": 0,
       }
