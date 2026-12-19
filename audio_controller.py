@@ -3,11 +3,13 @@
 import queue
 import threading
 import time
+import logging
 
 from dataclasses import dataclass, replace
 
 from audio_discovery import AudioDiscovery
 
+logger = logging.getLogger(__name__)
 
 _STOP_SENTINEL = object()
 
@@ -101,16 +103,17 @@ class AudioController:
         self._listeners.remove(callback)
 
   def _emit(self, event, **payload):
+    if event == "error":
+      logger.error("%s", payload.get("error", "Unknown audio controller error."))
+
     with self._listener_lock:
       callbacks = tuple(self._listeners)
 
     for callback in callbacks:
       try:
         callback(self, event, **payload)
-      except Exception as exc:
-        print(
-          f"[AudioController] Listener failed for {event}: {exc}"
-        )
+      except Exception:
+        logger.exception("Listener failed for %s", event)
 
   def _set_state(self, **changes):
     with self._state_lock:
@@ -258,6 +261,9 @@ class AudioController:
       status="error",
       error="AudioController failed to stop cleanly.",
     )
+
+    logger.error("AudioController failed to stop cleanly.")
+
     return False
 
   def _activate_arctis_output(self, headset_on):

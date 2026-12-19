@@ -7,11 +7,14 @@ import threading
 import time
 from collections import defaultdict
 
+import logging
+
 import comtypes
 from pycaw.callbacks import MMNotificationClient
 from pycaw.constants import EDataFlow, ERole
 from pycaw.pycaw import AudioUtilities
 
+logger = logging.getLogger(__name__)
 
 POWERSHELL_SCRIPT = r"""
 $ErrorActionPreference = 'SilentlyContinue'
@@ -480,7 +483,7 @@ class AudioDiscovery:
       try:
         callback(self, **payload)
       except Exception as exc:
-        print(f"[AudioDiscovery] Listener failed for {event}: {exc}")
+        logger.exception("Listener failed for %s", event)
 
   def _enqueue_native_event(self, event, payload):
     if not self._stop_event.is_set():
@@ -599,7 +602,7 @@ class AudioDiscovery:
           try:
             self._refresh()
           except Exception as exc:
-            print(f"MONITOR refresh failed: {exc}")
+            logger.exception("Audio catalog refresh failed.")
 
         if self._stop_event.is_set():
           break
@@ -617,7 +620,7 @@ class AudioDiscovery:
             self._observer
           )
         except Exception as exc:
-          print(f"[AudioDiscovery] Failed to unregister notifications: {exc}")
+          logger.exception("Failed to unregister notifications.")
       self._observer = None
       self._enumerator = None
       self._monitoring = False
@@ -625,7 +628,7 @@ class AudioDiscovery:
         try:
           comtypes.CoUninitialize()
         except Exception as exc:
-          print(f"[AudioDiscovery] COM cleanup failed: {exc}")
+          logger.exception("COM cleanup failed.")
       self._emit("monitoring_stopped", {})
 
   def _process_native_event(self, event, payload, refresh=True):

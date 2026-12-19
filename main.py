@@ -8,7 +8,35 @@ from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 
 from arctis_device import ArctisDevice
 from audio_controller import AudioController
-from tray_ui import TrayController
+from tray_ui import TrayController, show_already_running
+from windows_single_instance import single_instance
+
+import logging
+from pathlib import Path
+
+logger = logging.getLogger(__name__)
+
+
+def configure_logging(debug):
+  if not debug:
+    return
+
+  if getattr(sys, "frozen", False):
+    executable = Path(sys.executable)
+    log_path = executable.with_name(f"{executable.stem}_log.log")
+  else:
+    log_path = Path(__file__).resolve().with_name("ArctisTray_log.log")
+
+  logging.basicConfig(
+    filename=log_path,
+    filemode="w",
+    encoding="utf-8",
+    level=logging.DEBUG,
+    format="%(asctime)s [%(levelname)s] [%(threadName)s] %(name)s: %(message)s",
+    force=True,
+  )
+
+  logger.info("ArctisTray debug mode started.")
 
 def main():
   parser = argparse.ArgumentParser()
@@ -32,7 +60,14 @@ def main():
         show_already_running()
       return 0
 
-    return run_application(args, qt_args)
+    configure_logging(args.debug)
+
+    try:
+      return run_application(args, qt_args)
+    except Exception:
+      if args.debug:
+        logger.exception("ArctisTray terminated unexpectedly.")
+      raise
 
 def run_application(args, qt_args):
   app = QApplication([sys.argv[0], *qt_args])
@@ -40,7 +75,7 @@ def run_application(args, qt_args):
   app.setQuitOnLastWindowClosed(False)
 
   if not QSystemTrayIcon.isSystemTrayAvailable():
-    print("System tray is not available.")
+    logger.error("System tray is not available.")
     return 1
 
   controller = TrayController(
