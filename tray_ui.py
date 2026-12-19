@@ -64,6 +64,7 @@ TRANSLATIONS = {
     "selected_output": "Salida configurada",
     "unavailable": "No disponible",
     "settings_save_failed": "No se ha podido guardar la configuración.",
+    "startup_save_failed": "No se ha podido modificar el inicio automático.",
   },
   "en": {
     "unknown": "Unknown",
@@ -88,6 +89,7 @@ TRANSLATIONS = {
     "selected_output": "Configured output",
     "unavailable": "Unavailable",
     "settings_save_failed": "Settings could not be saved.",
+    "startup_save_failed": "Automatic startup could not be changed.",
   },
 }
 
@@ -258,6 +260,13 @@ class TrayPanel(QWidget):
       self,
       "ArctisTray",
       self._tr("settings_save_failed"),
+    )
+
+  def show_startup_save_error(self):
+    QMessageBox.warning(
+      self,
+      "ArctisTray",
+      self._tr("startup_save_failed"),
     )
 
   def update_device_state(self, device_name, state):

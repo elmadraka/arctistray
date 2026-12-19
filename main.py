@@ -13,6 +13,12 @@ from windows_single_instance import single_instance
 from app_settings import load_settings, portable_path, save_settings
 from dataclasses import replace
 
+from windows_startup import (
+  is_startup_supported,
+  is_startup_enabled,
+  set_startup_enabled,
+)
+
 import logging
 
 logger = logging.getLogger(__name__)
@@ -34,6 +40,31 @@ def configure_logging(debug):
   )
 
   logger.info("ArctisTray debug mode started.")
+
+def configure_startup(panel):
+  checkbox = panel.startup
+  checkbox.setEnabled(False)
+
+  if not is_startup_supported():
+    return
+
+  try:
+    checkbox.setChecked(is_startup_enabled())
+  except OSError:
+    logger.exception("Failed to read startup registration.")
+    return
+
+  checkbox.setEnabled(True)
+
+  def on_startup_changed(checked):
+    try:
+      set_startup_enabled(checked)
+    except OSError:
+      logger.exception("Failed to change startup registration.")
+      checkbox.setChecked(not checked)
+      panel.show_startup_save_error()
+
+  checkbox.clicked.connect(on_startup_changed)
 
 def main():
   parser = argparse.ArgumentParser()
@@ -80,6 +111,8 @@ def run_application(args, qt_args):
     debug=args.debug,
     show_panel=args.debug and not args.startup,
   )
+
+  configure_startup(controller.panel)
 
   settings = load_settings()
   audio_catalog = {}
