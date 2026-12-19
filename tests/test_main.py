@@ -371,3 +371,81 @@ def test_critical_battery_notification(
   if not startup:
     assert calls[0].args == ("started",)
     started_notice.close.assert_called_once()
+
+@pytest.mark.parametrize(
+  ("enabled", "previous_id", "selected_id"),
+  [
+    (False, None, "mic"),
+    (True, "mic", None),
+    (True, "mic", "other"),
+    (False, None, None),
+  ],
+)
+def test_input_settings_selection(
+  monkeypatch,
+  enabled,
+  previous_id,
+  selected_id,
+):
+  for name in (
+    "QApplication",
+    "QSystemTrayIcon",
+    "TrayController",
+    "configure_startup",
+    "load_settings",
+    "save_settings",
+    "ArctisDevice",
+    "AudioController",
+    "QTimer",
+    "show_notification",
+  ):
+    monkeypatch.setattr(application, name, Mock())
+
+  monkeypatch.setattr(
+    application,
+    "signal",
+    Mock(SIGINT=application.signal.SIGINT),
+  )
+
+  original = app_settings.AppSettings(
+    restore_output="speakers",
+    auto_input=enabled,
+    input_device=previous_id,
+  )
+
+  expected = app_settings.AppSettings(
+    restore_output="speakers",
+    auto_input=selected_id is not None,
+    input_device=selected_id,
+  )
+
+  application.load_settings.return_value = original
+
+  app = application.QApplication.return_value
+  panel = application.TrayController.return_value.panel
+  audio = application.AudioController.return_value
+
+  def simulate_selection():
+    panel.input_combo.itemData.return_value = selected_id
+
+    callback = (
+      panel.input_combo.activated.connect.call_args.args[0]
+    )
+
+    callback(0 if selected_id is None else 1)
+
+    return 0
+
+  app.exec.side_effect = simulate_selection
+
+  assert application.run_application(
+    SimpleNamespace(debug=True, startup=False),
+    [],
+  ) == 0
+
+  if original == expected:
+    application.save_settings.assert_not_called()
+    audio.update_settings.assert_not_called()
+  else:
+    application.save_settings.assert_called_once_with(expected)
+    audio.update_settings.assert_called_once_with(expected)

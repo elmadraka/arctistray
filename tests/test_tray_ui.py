@@ -8,6 +8,7 @@ import tray_ui
 from types import SimpleNamespace
 from unittest.mock import Mock
 from tray_ui import TrayController
+from device_indicator import get_device_indicator
 
 class FakeCombo:
   def __init__(self):
@@ -26,15 +27,6 @@ class FakeCombo:
   def setCurrentIndex(self, index):
     self.current_index = index
 
-
-class FakeCheckBox:
-  def __init__(self):
-    self.checked = False
-
-  def setChecked(self, checked):
-    self.checked = checked
-
-
 class FakePanel:
   update_audio_devices = TrayPanel.update_audio_devices
   _populate_audio_combo = TrayPanel._populate_audio_combo
@@ -42,7 +34,6 @@ class FakePanel:
   def __init__(self):
     self.output_combo = FakeCombo()
     self.input_combo = FakeCombo()
-    self.auto_input = FakeCheckBox()
 
   def _tr(self, key):
     return TRANSLATIONS["es"][key]
@@ -98,8 +89,10 @@ def test_output_device_selection(
   [
     (False, None, 0, ("Micrófono", "mic")),
     (True, None, 0, ("Micrófono", "mic")),
+    (False, "MIC", 0, ("Micrófono", "mic")),
     (True, "MIC", 1, ("Micrófono", "mic")),
-    (False, "old", 2, ("Micrófono USB (No disponible)", "old")),
+    (False, "old", 0, ("Micrófono", "mic")),
+    (True, "old", 2, ("Micrófono USB (No disponible)", "old")),
     (True, "missing", 2, ("Entrada configurada (No disponible)", "missing")),
   ],
 )
@@ -138,10 +131,9 @@ def test_input_device_selection(
 
   combo = panel.input_combo
 
-  assert combo.items[0] == ("Seleccionar micrófono", None)
+  assert combo.items[0] == ("No", None)
   assert combo.items[-1] == expected_last
   assert combo.current_index == expected_index
-  assert panel.auto_input.checked is enabled
 
 @pytest.fixture
 def tray_controller(monkeypatch):
@@ -173,6 +165,7 @@ def make_device_state(**kwargs):
     "battery_status": "discharging",
     "mixdial_game": 50,
     "mixdial_chat": 50,
+    "usb_connected": False,
   }
 
   values.update(kwargs)
@@ -197,6 +190,10 @@ def test_tray_icon_not_redrawn_for_mixdial(tray_controller):
   )
 
   draw.assert_called_once()
+
+  controller.panel.set_indicator_icon.assert_called_once_with(
+    draw.return_value
+  )
 
   controller.tray.setToolTip.assert_called_once_with(
     "ArctisTray · Batería: 75%"
@@ -274,3 +271,116 @@ def test_charging_does_not_restart_blink(tray_controller):
   controller.tray.setToolTip.assert_called_with(
     "ArctisTray · Batería crítica · Cargando"
   )
+
+@pytest.mark.parametrize(
+  ("changes", "expected"),
+  [
+    ({}, 70),
+    ({"headset_on": "off"}, None),
+    ({"dongle_connected": False}, None),
+    ({"usb_connected": True}, None),
+    ({"mixdial_game": None}, None),
+    ({"mixdial_chat": None}, None),
+  ],
+)
+def test_panel_mixdial(changes, expected):
+  panel = Mock()
+
+  values = {
+    "mixdial_game": 70,
+    "mixdial_chat": 30,
+  }
+
+  values.update(changes)
+
+  TrayPanel.update_device_state(
+    panel,
+    "Arctis",
+    make_device_state(**values),
+  )
+
+  valid = expected is not None
+
+  panel.mixdial_slider.setEnabled.assert_called_once_with(valid)
+  panel.chat_icon.setEnabled.assert_called_once_with(valid)
+  panel.game_icon.setEnabled.assert_called_once_with(valid)
+
+  if valid:
+    panel.mixdial_slider.setValue.assert_called_once_with(expected)
+  else:
+    panel.mixdial_slider.setValue.assert_not_called()
+
+
+@pytest.mark.parametrize(
+  ("changes", "status", "value", "visible"),
+  [
+    ({}, "Encendidos", "75 %", True),
+    ({"battery_level": 0}, "Encendidos", "Crítica", True),
+    ({"battery_level": 1}, "Encendidos", "—", True),
+    ({"headset_on": "off"}, "Apagados", "", False),
+    ({"dongle_connected": False}, "Sin conexión", "", False),
+  ],
+)
+def test_panel_device_indicator(changes, status, value, visible):
+  panel = Mock(language="es")
+  panel._tr.side_effect = lambda key: TRANSLATIONS["es"][key]
+
+  indicator = get_device_indicator(
+    make_device_state(**changes)
+  )
+
+  TrayPanel.update_indicator(panel, indicator)
+
+  panel.connection_status.setText.assert_called_once_with(status)
+  panel.battery_value.setText.assert_called_once_with(value)
+  panel.battery_value.setVisible.assert_called_once_with(visible)
+
+
+@pytest.mark.parametrize("expanded", [False, True])
+def test_panel_settings_expansion(expanded):
+  panel = Mock()
+  panel._tr.side_effect = lambda key: TRANSLATIONS["es"][key]
+
+  TrayPanel._set_settings_expanded(panel, expanded)
+
+  panel.settings_container.setVisible.assert_called_once_with(
+    expanded
+  )
+
+  panel.exit_button.setVisible.assert_called_once_with(
+    expanded
+  )
+
+  panel.adjustSize.assert_called_once()
+
+@pytest.fixture(scope="module")
+def qt_app():
+  from PySide6.QtWidgets import QApplication
+
+  return QApplication.instance() or QApplication([])
+
+
+@pytest.mark.parametrize("debug", [False, True])
+def test_panel_initialization(qt_app, debug):
+  panel = TrayPanel(debug=debug)
+
+  try:
+    panel.update_audio_devices({}, AppSettings())
+
+    assert panel.settings_container.isHidden()
+    assert panel.exit_button.isHidden()
+    assert panel.input_combo.currentData() is None
+
+    panel.settings_button.setChecked(True)
+
+    assert not panel.settings_container.isHidden()
+    assert not panel.input_container.isHidden()
+    assert not panel.exit_button.isHidden()
+
+    panel.settings_button.setChecked(False)
+
+    assert panel.settings_container.isHidden()
+    assert panel.exit_button.isHidden()
+
+  finally:
+    panel.close()

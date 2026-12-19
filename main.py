@@ -165,7 +165,7 @@ def run_application(args, qt_args):
 
     elif event == "automatic_output_activated":
       pending_events.put(("output_activated", device.state))
-      
+
   audio_controller.add_listener(on_audio_event)
 
   def apply_settings(updated_settings):
@@ -192,15 +192,12 @@ def run_application(args, qt_args):
     ))
 
   def on_input_device_changed(index):
-    apply_settings(replace(
-      settings,
-      input_device=controller.panel.input_combo.itemData(index),
-    ))
+    endpoint_id = controller.panel.input_combo.itemData(index)
 
-  def on_auto_input_changed(checked):
     apply_settings(replace(
       settings,
-      auto_input=checked,
+      auto_input=endpoint_id is not None,
+      input_device=endpoint_id,
     ))
 
   controller.panel.output_combo.activated.connect(
@@ -209,10 +206,6 @@ def run_application(args, qt_args):
 
   controller.panel.input_combo.activated.connect(
     on_input_device_changed
-  )
-
-  controller.panel.auto_input.clicked.connect(
-    on_auto_input_changed
   )
 
   try:

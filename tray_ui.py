@@ -9,6 +9,7 @@ from PySide6.QtCore import (
   QTimer,
   Signal,
   QLocale,
+  QSize,
 )
 from PySide6.QtGui import (
   QColor,
@@ -31,9 +32,7 @@ from PySide6.QtWidgets import (
   QSystemTrayIcon,
   QVBoxLayout,
   QWidget,
-  QPushButton,
   QToolButton,
-  QGridLayout,
   QStyle,
   QStyleOptionSlider,
   QStylePainter,
@@ -55,7 +54,7 @@ TRANSLATIONS = {
     "output_restoration": "Restauración de salida",
     "automatic_output": "Automática (última salida)",
     "auto_input": "Cambiar entrada automáticamente",
-    "select_input": "Seleccionar micrófono",
+    "no_input": "No",
     "selected_input": "Entrada configurada",
     "startup": "Iniciar con Windows",
     "exit": "Salir",
@@ -74,6 +73,9 @@ TRANSLATIONS = {
     "battery_critical": "Batería crítica",
     "battery_unknown": "Batería desconocida",
     "battery_low": "Batería baja en los auriculares.",
+    "show_settings": "Mostrar ajustes",
+    "hide_settings": "Ocultar ajustes",
+    "critical_short": "Crítica",
   },
   "en": {
     "unknown": "Unknown",
@@ -87,7 +89,7 @@ TRANSLATIONS = {
     "output_restoration": "Output restoration",
     "automatic_output": "Automatic (last output)",
     "auto_input": "Change input automatically",
-    "select_input": "Select microphone",
+    "no_input": "No",
     "selected_input": "Configured input",
     "startup": "Start with Windows",
     "exit": "Exit",
@@ -106,6 +108,9 @@ TRANSLATIONS = {
     "battery_critical": "Critical battery",
     "battery_unknown": "Unknown battery level",
     "battery_low": "Headset battery is low.",
+    "show_settings": "Show settings",
+    "hide_settings": "Hide settings",
+    "critical_short": "Critical",
   },
 }
 
@@ -352,7 +357,7 @@ def show_notification(message_key, *, indicator=None):
       for key in ("started", "already_running", "battery_low")
     )
   )
-  
+
   content.addWidget(title)
   content.addWidget(message)
   row.addLayout(content, 1)
@@ -411,13 +416,26 @@ class MixDialSlider(QSlider):
     )
 
     # Draw the center marker
-    painter.setPen(QPen(QColor("white"), 2))
+    palette = self.palette()
+
+    color = palette.color(
+      palette.ColorRole.WindowText
+    )
+
+    if not self.isEnabled():
+      color.setAlpha(100)
+
+    painter.setPen(QPen(color, 2))
     painter.drawLine(
       groove.center().x() + 1,
       groove.top() - 3,
       groove.center().x() + 1,
       groove.bottom() + 3,
     )
+    
+    if not self.isEnabled():
+      painter.end()
+      return
 
     # Keep the handle centered around 50% for values from 45 to 55
     value = self.value()
@@ -462,9 +480,12 @@ class TrayPanel(QWidget):
     self.translations = TRANSLATIONS[self.language]
 
     self.setWindowTitle("ArctisTray")
-    self.setMinimumWidth(400)
+    self.setAttribute(
+      Qt.WidgetAttribute.WA_TranslucentBackground
+    )
 
     self._build_ui()
+    self.update_theme()
     self.adjustSize()
 
   def _tr(self, key):
@@ -486,11 +507,113 @@ class TrayPanel(QWidget):
       self.input_combo,
       catalog,
       "input",
-      settings.input_device,
-      self._tr("select_input"),
+      settings.input_device if settings.auto_input else None,
+      self._tr("no_input"),
     )
 
-    self.auto_input.setChecked(settings.auto_input)
+  def update_theme(self):
+    palette = QApplication.palette()
+
+    dark = (
+      palette.color(
+        palette.ColorRole.Window
+      ).lightness() < 128
+    )
+
+    background = "#202124" if dark else "#fafafa"
+    border = "#424448" if dark else "#d5d5d5"
+    foreground = "#eeeeee" if dark else "#202124"
+    separator = "#3a3b3e" if dark else "#dddddd"
+    hover = "#383a3d" if dark else "#e5e5e5"
+
+    self._muted_color = (
+      "#b9bbbf" if dark else "#555555"
+    )
+
+    self._on_color = (
+      "#63b88a" if dark else "#25764c"
+    )
+
+    version_color = (
+      "#96999d" if dark else "#777777"
+    )
+
+    self.card.setStyleSheet(
+      "QFrame#trayCard {"
+      f"background-color: {background};"
+      f"border: 1px solid {border};"
+      "border-radius: 12px;"
+      "}"
+      "QFrame#panelSeparator {"
+      f"background-color: {separator};"
+      "border: none;"
+      "}"
+      "QToolButton {"
+      "border: none;"
+      "border-radius: 6px;"
+      "padding: 3px;"
+      "}"
+      "QToolButton:hover, QToolButton:checked {"
+      f"background-color: {hover};"
+      "}"
+    )
+
+    self.device_name.setStyleSheet(
+      f"color: {foreground};"
+      "font-size: 14px;"
+      "font-weight: 600;"
+    )
+
+    self.connection_status.setStyleSheet(
+      f"color: {self._muted_color};"
+    )
+
+    self.battery_value.setStyleSheet(
+      f"color: {foreground};"
+      "font-size: 11px;"
+    )
+
+    self.version.setStyleSheet(
+      f"color: {version_color};"
+      "font-size: 10px;"
+    )
+
+    self.brand_icon.setPixmap(
+      _create_app_icon().pixmap(30, 30)
+    )
+
+    self.chat_icon.setPixmap(
+      self._draw_icon("headset", 24)
+    )
+
+    self.game_icon.setPixmap(
+      self._draw_icon("game", 24)
+    )
+
+    self.settings_button.setIcon(
+      QIcon(self._draw_icon("settings", 24))
+    )
+
+    self.exit_button.setIcon(
+      QIcon(self._draw_icon("power", 24))
+    )
+
+    self.mixdial_slider.update()
+
+  def _set_settings_expanded(self, expanded):
+    self.settings_container.setVisible(expanded)
+    self.exit_button.setVisible(expanded)
+
+    self.settings_button.setToolTip(
+      self._tr(
+        "hide_settings" if expanded
+        else "show_settings"
+      )
+    )
+
+    self.card.layout().activate()
+    self.layout().activate()
+    self.adjustSize()
 
   def _populate_audio_combo(
     self,
@@ -551,60 +674,68 @@ class TrayPanel(QWidget):
   def update_device_state(self, device_name, state):
     self.device_name.setText(device_name)
 
-    # Headset connection
-    if state.headset_on == "on":
-      self.connection_status.setText(self._tr("connected"))
-    elif state.headset_on == "off":
-      self.connection_status.setText(self._tr("disconnected"))
-    else:
-      self.connection_status.setText(self._tr("unknown"))
-
-    # Dongle connection
-    self.dongle_detail.setText(
-      self._tr("connected")
-      if state.dongle_connected
-      else self._tr("disconnected")
-    )
-
-    # USB cable connection
-    if state.usb_connected is None:
-      self.usb_detail.setText(self._tr("unknown"))
-    else:
-      self.usb_detail.setText(
-        self._tr("connected")
-        if state.usb_connected
-        else self._tr("disconnected")
-      )
-
-    # Battery level
-    if state.battery_level in (2, 3, 4):
-      percentage = round(state.battery_level / 4 * 100)
-      self.battery_value.setText(f"{percentage}%")
-    else:
-      self.battery_value.setText("--")
-
-    # Battery status
-    battery_status = {
-      "charging": self._tr("charging"),
-      "fully_charged": self._tr("charged"),
-      "discharging": self._tr("discharging"),
-    }
-
-    self.battery_status.setText(
-      battery_status.get(state.battery_status, self._tr("unknown"))
-    )
-
-    # MixDial
     game = state.mixdial_game
     chat = state.mixdial_chat
 
-    if game is not None and chat is not None:
+    valid = (
+      state.dongle_connected
+      and state.headset_on == "on"
+      and not state.usb_connected
+      and game is not None
+      and chat is not None
+    )
+
+    self.mixdial_slider.setEnabled(valid)
+    self.chat_icon.setEnabled(valid)
+    self.game_icon.setEnabled(valid)
+
+    if valid:
       value = round(50 + (game - chat) / 2)
+
       self.mixdial_slider.setValue(
         max(0, min(100, value))
       )
-    else:
-      self.mixdial_slider.setValue(50)
+
+  def update_indicator(self, indicator):
+    self.connection_status.setText(
+      self._tr(indicator.status)
+    )
+
+    color = (
+      self._on_color
+      if indicator.status == "powered_on"
+      else self._muted_color
+    )
+
+    self.connection_status.setStyleSheet(
+      f"color: {color};"
+    )
+
+    value = ""
+
+    if indicator.icon == "battery":
+      if indicator.critical:
+        value = self._tr("critical_short")
+
+      elif indicator.battery_percent is not None:
+        value = f"{indicator.battery_percent} %"
+
+      else:
+        value = "—"
+
+    self.battery_value.setText(value)
+    self.battery_value.setVisible(
+      indicator.icon == "battery"
+    )
+
+    self.status_icon.setToolTip(
+      _device_tooltip(indicator, self.language)
+    )
+
+  def set_indicator_icon(self, icon):
+    self.status_icon.setPixmap(
+      icon.pixmap(32, 32)
+    )
 
   def resizeEvent(self, event):
     super().resizeEvent(event)
@@ -631,191 +762,236 @@ class TrayPanel(QWidget):
   def _build_ui(self):
     root = QVBoxLayout(self)
     root.setContentsMargins(0, 0, 0, 0)
-    root.setSpacing(12)
+    root.setSpacing(0)
     root.setSizeConstraint(
       QVBoxLayout.SizeConstraint.SetFixedSize
     )
 
-    # Top content
-    top_container = QWidget()
-    top_layout = QVBoxLayout(top_container)
-    top_layout.setContentsMargins(18, 16, 18, 0)
-    top_layout.setSpacing(12)
+    self.card = QFrame()
+    self.card.setObjectName("trayCard")
+    self.card.setFixedWidth(320)
+
+    layout = QVBoxLayout(self.card)
+    layout.setContentsMargins(14, 14, 14, 10)
+    layout.setSpacing(10)
+
+    root.addWidget(self.card)
 
     # Device header
     header = QHBoxLayout()
+    header.setSpacing(10)
 
-    self.device_name = QLabel()
-    self.device_name.setStyleSheet(
-      "font-size: 16px; font-weight: 600;"
+    self.brand_icon = QLabel()
+    self.brand_icon.setFixedSize(30, 30)
+    header.addWidget(
+      self.brand_icon,
+      0,
+      Qt.AlignmentFlag.AlignVCenter,
     )
 
-    self.connection_status = QLabel("Desconocido")
-    self.connection_status.setAlignment(
-      Qt.AlignmentFlag.AlignRight
+    device_info = QVBoxLayout()
+    device_info.setSpacing(2)
+
+    self.device_name = QLabel("ArctisTray")
+    self.device_name.setWordWrap(True)
+
+    self.connection_status = QLabel(
+      self._tr("no_connection")
     )
 
-    header.addWidget(self.device_name)
-    header.addStretch()
-    header.addWidget(self.connection_status)
+    device_info.addWidget(self.device_name)
+    device_info.addWidget(self.connection_status)
 
-    top_layout.addLayout(header)
+    header.addLayout(device_info, 1)
 
-    # Connection and battery status
-    device_info = QWidget()
-    device_info_layout = QGridLayout(device_info)
-    device_info_layout.setContentsMargins(0, 18, 0, 18)
-    device_info_layout.setHorizontalSpacing(0)
-    device_info_layout.setVerticalSpacing(36)
+    status_container = QWidget()
+    status_container.setFixedWidth(54)
+    status_container.setMinimumHeight(49)
 
-    for column in range(6):
-      device_info_layout.setColumnStretch(column, 1)
-
-    device_info_layout.addWidget(
-      self._status_column(
-        "usb", self._tr("dongle"), self._tr("connected")
-      ),
-      0, 0, 1, 2,
+    status_layout = QVBoxLayout(status_container)
+    status_layout.setContentsMargins(0, 0, 0, 0)
+    status_layout.setSpacing(0)
+    status_layout.setAlignment(
+      Qt.AlignmentFlag.AlignCenter
     )
 
-    device_info_layout.addWidget(
-      self._status_column(
-        "cable", self._tr("usb_cable"), self._tr("disconnected")
-      ),
-      0, 2, 1, 2,
+    self.status_icon = QLabel()
+    self.status_icon.setFixedSize(32, 32)
+    self.status_icon.setAlignment(
+      Qt.AlignmentFlag.AlignCenter
     )
 
-    device_info_layout.addWidget(
-      self._status_column(
-        "battery", "75%", self._tr("charging")
-      ),
-      0, 4, 1, 2,
+    self.battery_value = QLabel()
+    self.battery_value.setAlignment(
+      Qt.AlignmentFlag.AlignCenter
+    )
+    self.battery_value.hide()
+
+    status_layout.addWidget(
+      self.status_icon,
+      0,
+      Qt.AlignmentFlag.AlignHCenter,
     )
 
-    chat_icon = QLabel()
-    chat_icon.setPixmap(self._draw_icon("headset", 24))
-    chat_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
+    status_layout.addWidget(self.battery_value)
 
-    game_icon = QLabel()
-    game_icon.setPixmap(self._draw_icon("game", 24))
-    game_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
+    header.addWidget(status_container)
+
+    layout.addLayout(header)
+    layout.addWidget(self._separator())
+
+    # MixDial
+    mixdial = QHBoxLayout()
+    mixdial.setSpacing(10)
+
+    self.chat_icon = QLabel()
+    self.chat_icon.setAlignment(
+      Qt.AlignmentFlag.AlignCenter
+    )
+
+    self.game_icon = QLabel()
+    self.game_icon.setAlignment(
+      Qt.AlignmentFlag.AlignCenter
+    )
 
     self.mixdial_slider = MixDialSlider(
       Qt.Orientation.Horizontal
     )
     self.mixdial_slider.setRange(0, 100)
-
-    total = 70 + 30
-    self.mixdial_slider.setValue(
-      round(70 / total * 100) if total > 0 else 50
+    self.mixdial_slider.setValue(50)
+    self.mixdial_slider.setEnabled(False)
+    self.mixdial_slider.setFocusPolicy(
+      Qt.FocusPolicy.NoFocus
     )
-    self.mixdial_slider.setFocusPolicy(Qt.FocusPolicy.NoFocus)
     self.mixdial_slider.setAttribute(
       Qt.WidgetAttribute.WA_TransparentForMouseEvents,
       True,
     )
 
-    device_info_layout.addWidget(chat_icon, 1, 0)
-    device_info_layout.addWidget(self.mixdial_slider, 1, 1, 1, 4)
-    device_info_layout.addWidget(game_icon, 1, 5)
+    self.chat_icon.setEnabled(False)
+    self.game_icon.setEnabled(False)
 
-    top_layout.addWidget(device_info)
-    root.addWidget(top_container)
+    mixdial.addWidget(self.chat_icon)
+    mixdial.addWidget(self.mixdial_slider, 1)
+    mixdial.addWidget(self.game_icon)
 
-    # First full-width separator
-    root.addWidget(self._separator(margin_y=6))
+    layout.addLayout(mixdial)
 
-    # Audio content
-    audio_container = QWidget()
-    audio_layout = QVBoxLayout(audio_container)
-    audio_layout.setContentsMargins(18, 0, 18, 0)
-    audio_layout.setSpacing(12)
+    # Expandable settings
+    self.settings_container = QWidget()
 
+    audio_layout = QVBoxLayout(self.settings_container)
+    audio_layout.setContentsMargins(0, 0, 0, 0)
+    audio_layout.setSpacing(9)
+
+    audio_layout.addWidget(self._separator())
 
     audio_layout.addWidget(
-      self._section_title(self._tr("output_restoration"))
+      self._section_title(
+        self._tr("output_restoration")
+      )
     )
 
     self.output_container, self.output_combo = self._add_combo(
       audio_layout,
       None,
-      [
-        self._tr("automatic_output"),
-      ],
+      [self._tr("automatic_output")],
     )
 
-    self.auto_input = QCheckBox(
-      self._tr("auto_input")
+    audio_layout.addWidget(
+      self._section_title(self._tr("auto_input"))
     )
-    audio_layout.addWidget(self.auto_input)
 
     self.input_container, self.input_combo = self._add_combo(
       audio_layout,
       None,
       [
-        self._tr("select_input"),
+        self._tr("no_input"),
       ],
     )
 
-    self.input_container.hide()
-    self.auto_input.toggled.connect(
-      self.input_container.setVisible
-    )
+    audio_layout.addWidget(self._separator())
 
     self.startup = QCheckBox(self._tr("startup"))
-    self.startup.setChecked(False)
     audio_layout.addWidget(self.startup)
 
-    root.addWidget(audio_container)
+    audio_layout.addWidget(self._separator())
 
-    # Second full-width separator
-    root.addWidget(self._separator(margin_y=6))
+    layout.addWidget(self.settings_container)
+    self.settings_container.hide()
 
     # Footer
-    footer_container = QWidget()
-    footer_layout = QVBoxLayout(footer_container)
-    footer_layout.setContentsMargins(18, 0, 18, 18)
-    footer_layout.setSpacing(0)
+    footer = QHBoxLayout()
+    footer.setSpacing(0)
 
-    footer_buttons = QHBoxLayout()
-    footer_buttons.setSpacing(8)
+    left_container = QWidget()
+    left_container.setFixedWidth(88)
+
+    left_layout = QHBoxLayout(left_container)
+    left_layout.setContentsMargins(0, 0, 0, 0)
+    left_layout.setSpacing(2)
 
     if self.debug:
       self.pin_button = QToolButton()
       self.pin_button.setText("📌")
+      self.pin_button.setFixedSize(26, 26)
       self.pin_button.setCheckable(True)
       self.pin_button.setChecked(True)
-      self.pin_button.setToolTip(self._tr("unpin"))
-      self.pin_button.toggled.connect(self._set_pinned)
+      self.pin_button.setToolTip(
+        self._tr("unpin")
+      )
+      self.pin_button.toggled.connect(
+        self._set_pinned
+      )
 
-      footer_buttons.addWidget(self.pin_button)
+      left_layout.addWidget(self.pin_button)
 
-    exit_button = QPushButton(self._tr("exit"))
-    exit_button.clicked.connect(self._quit_application)
-    footer_buttons.addWidget(exit_button, 1)
+    self.exit_button = QToolButton()
+    self.exit_button.setText(self._tr("exit"))
+    self.exit_button.setIconSize(QSize(14, 14))
+    self.exit_button.setToolButtonStyle(
+      Qt.ToolButtonStyle.ToolButtonTextBesideIcon
+    )
+    self.exit_button.clicked.connect(
+      self._quit_application
+    )
+    self.exit_button.hide()
 
-    footer_layout.addLayout(footer_buttons)
+    left_layout.addWidget(self.exit_button)
+    left_layout.addStretch()
 
-    version = QLabel("v1.2")
-    version.setStyleSheet(
-      "font-size: 8px;"
-      "color: #707070;"
+    footer.addWidget(left_container)
+
+    self.version = QLabel("v1.2")
+    self.version.setAlignment(
+      Qt.AlignmentFlag.AlignCenter
     )
 
-    version.setParent(footer_container)
-    version.adjustSize()
+    footer.addWidget(self.version, 1)
 
-    QTimer.singleShot(0, lambda: (
-      version.move(
-        footer_container.width() - version.width() - 18,
-        footer_container.height() - version.height() - 6
-      ),
-      version.raise_()
-    ))
+    right_container = QWidget()
+    right_container.setFixedWidth(88)
 
-    root.addWidget(footer_container)
+    right_layout = QHBoxLayout(right_container)
+    right_layout.setContentsMargins(0, 0, 0, 0)
 
+    self.settings_button = QToolButton()
+    self.settings_button.setFixedSize(28, 28)
+    self.settings_button.setIconSize(QSize(20, 20))
+    self.settings_button.setCheckable(True)
+    self.settings_button.setToolTip(
+      self._tr("show_settings")
+    )
+    self.settings_button.toggled.connect(
+      self._set_settings_expanded
+    )
 
+    right_layout.addStretch()
+    right_layout.addWidget(self.settings_button)
+
+    footer.addWidget(right_container)
+
+    layout.addLayout(footer)
 
   def _status_column(
     self,
@@ -854,11 +1030,7 @@ class TrayPanel(QWidget):
 
     return container
 
-  def _draw_icon(
-    self,
-    name: str,
-    size: int,
-  ) -> QPixmap:
+  def _draw_icon(self, name: str, size: int) -> QPixmap:
     pixmap = QPixmap(size, size)
     pixmap.fill(Qt.GlobalColor.transparent)
 
@@ -867,6 +1039,8 @@ class TrayPanel(QWidget):
       QPainter.RenderHint.Antialiasing
     )
 
+    painter.scale(size / 24, size / 24)
+
     color = self.palette().color(
       self.palette().ColorRole.WindowText
     )
@@ -874,51 +1048,18 @@ class TrayPanel(QWidget):
     pen = QPen(color, 1.8)
     pen.setCapStyle(Qt.PenCapStyle.RoundCap)
     pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+
     painter.setPen(pen)
     painter.setBrush(Qt.BrushStyle.NoBrush)
 
-    if name == "usb":
-      painter.drawLine(12, 20, 12, 5)
-      painter.drawLine(12, 5, 9, 8)
-      painter.drawLine(12, 5, 15, 8)
-      painter.drawLine(12, 12, 6, 12)
-      painter.drawLine(6, 12, 6, 16)
-      painter.drawRect(4, 16, 4, 3)
-      painter.drawLine(12, 12, 18, 12)
-      painter.drawLine(18, 12, 18, 16)
-      painter.drawEllipse(16, 16, 4, 4)
-
-    elif name == "cable":
-      path = QPainterPath()
-      path.moveTo(5, 5)
-      path.lineTo(5, 10)
-      path.cubicTo(5, 17, 19, 7, 19, 14)
-      path.lineTo(19, 19)
-      painter.drawPath(path)
-      painter.drawLine(3, 5, 7, 5)
-      painter.drawLine(3, 3, 3, 7)
-      painter.drawLine(17, 19, 21, 19)
-      painter.drawLine(17, 17, 17, 21)
-
-    elif name == "battery":
-      painter.drawRoundedRect(
-        QRectF(3, 7, 17, 11),
-        2,
-        2,
-      )
-      painter.drawRect(20, 10, 2, 5)
-      painter.drawLine(7, 10, 7, 15)
-      painter.drawLine(10, 10, 10, 15)
-      painter.drawLine(13, 10, 13, 15)
-
-    elif name == "game":
+    if name == "game":
       painter.drawRoundedRect(
         QRectF(2, 7, 20, 12),
         5,
         5,
       )
-      painter.drawLine(7, 10, 7, 16)
       painter.drawLine(4, 13, 10, 13)
+      painter.drawLine(7, 10, 7, 16)
       painter.drawEllipse(15, 10, 2, 2)
       painter.drawEllipse(18, 14, 2, 2)
 
@@ -926,6 +1067,7 @@ class TrayPanel(QWidget):
       path = QPainterPath()
       path.moveTo(3, 13)
       path.cubicTo(3, 1, 21, 1, 21, 13)
+
       painter.drawPath(path)
       painter.drawRoundedRect(
         QRectF(2, 11, 5, 9),
@@ -940,24 +1082,35 @@ class TrayPanel(QWidget):
       painter.drawLine(17, 19, 14, 22)
       painter.drawLine(14, 22, 11, 22)
 
+    elif name == "settings":
+      painter.drawEllipse(QRectF(5, 5, 14, 14))
+      painter.drawEllipse(QRectF(9, 9, 6, 6))
+
+      for angle in range(0, 360, 45):
+        painter.save()
+        painter.translate(12, 12)
+        painter.rotate(angle)
+        painter.drawLine(0, -10, 0, -7)
+        painter.restore()
+
+    elif name == "power":
+      painter.drawArc(
+        QRectF(4, 4, 16, 16),
+        135 * 16,
+        270 * 16,
+      )
+      painter.drawLine(12, 2, 12, 12)
+
     painter.end()
 
     return pixmap
 
-  def _separator(self, margin_y: int = 0):
+  def _separator(self):
     line = QFrame()
-    line.setFixedHeight(2)
-    line.setStyleSheet(
-      "background-color: #505050;"
-    )
+    line.setObjectName("panelSeparator")
+    line.setFixedHeight(1)
 
-    container = QWidget()
-    layout = QVBoxLayout(container)
-    layout.setContentsMargins(0, margin_y, 0, margin_y)
-    layout.setSpacing(0)
-    layout.addWidget(line)
-
-    return container
+    return line
 
   def _section_title(self, text: str):
     label = QLabel(text)
@@ -976,6 +1129,13 @@ class TrayPanel(QWidget):
 
     combo = QComboBox()
     combo.addItems(options)
+
+    combo.setSizeAdjustPolicy(
+      QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+    )
+
+    combo.setMinimumContentsLength(12)
+    combo.currentTextChanged.connect(combo.setToolTip)
 
     if name is not None:
       row.addWidget(QLabel(name))
@@ -1011,7 +1171,15 @@ class TrayController:
       self._show_panel()
 
     if hasattr(app, "paletteChanged"):
-      app.paletteChanged.connect(self._update_icon)
+      app.paletteChanged.connect(self._on_palette_changed)
+
+  def _on_palette_changed(self, *_args):
+    self.panel.update_theme()
+
+    if self._indicator is not None:
+      self.panel.update_indicator(self._indicator)
+
+    self._update_icon()
 
   def _on_panel_resized(self):
     if self.panel.isVisible():
@@ -1026,6 +1194,7 @@ class TrayController:
       return
 
     self._indicator = indicator
+    self.panel.update_indicator(indicator)
 
     if indicator.critical:
       if not self._blink_timer.isActive():
@@ -1059,6 +1228,7 @@ class TrayController:
     )
 
     self.tray.setIcon(icon)
+    self.panel.set_indicator_icon(icon)
 
   def _on_tray_activated(self, reason):
     if reason in (
