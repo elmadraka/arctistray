@@ -1,8 +1,5 @@
 from __future__ import annotations
 
-import signal
-import sys
-
 from PySide6.QtCore import (
   Qt,
   QRectF,
@@ -43,14 +40,7 @@ from device_indicator import get_device_indicator, GRAY
 
 TRANSLATIONS = {
   "es": {
-    "unknown": "Desconocido",
-    "connected": "Conectado",
-    "disconnected": "Desconectado",
     "charging": "Cargando",
-    "charged": "Cargado",
-    "discharging": "Descargando",
-    "dongle": "Recept. USB",
-    "usb_cable": "Cable USB",
     "output_restoration": "Restauración de salida",
     "automatic_output": "Automática (última salida)",
     "auto_input": "Cambiar entrada automáticamente",
@@ -78,14 +68,7 @@ TRANSLATIONS = {
     "critical_short": "Crítica",
   },
   "en": {
-    "unknown": "Unknown",
-    "connected": "Connected",
-    "disconnected": "Disconnected",
     "charging": "Charging",
-    "charged": "Fully charged",
-    "discharging": "Discharging",
-    "dongle": "USB receiver",
-    "usb_cable": "USB cable",
     "output_restoration": "Output restoration",
     "automatic_output": "Automatic (last output)",
     "auto_input": "Change input automatically",
@@ -894,7 +877,6 @@ class TrayPanel(QWidget):
 
     self.output_container, self.output_combo = self._add_combo(
       audio_layout,
-      None,
       [self._tr("automatic_output")],
     )
 
@@ -904,10 +886,7 @@ class TrayPanel(QWidget):
 
     self.input_container, self.input_combo = self._add_combo(
       audio_layout,
-      None,
-      [
-        self._tr("no_input"),
-      ],
+      [self._tr("no_input")],
     )
 
     audio_layout.addWidget(self._separator())
@@ -962,7 +941,7 @@ class TrayPanel(QWidget):
 
     footer.addWidget(left_container)
 
-    self.version = QLabel("v1.2")
+    self.version = QLabel("v1.2.0")
     self.version.setAlignment(
       Qt.AlignmentFlag.AlignCenter
     )
@@ -992,43 +971,6 @@ class TrayPanel(QWidget):
     footer.addWidget(right_container)
 
     layout.addLayout(footer)
-
-  def _status_column(
-    self,
-    icon_name: str,
-    title: str,
-    detail: str,
-  ) -> QWidget:
-    container = QWidget()
-    layout = QVBoxLayout(container)
-    layout.setContentsMargins(0, 0, 0, 0)
-    layout.setSpacing(3)
-    layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
-
-    icon = QLabel()
-    icon.setPixmap(self._draw_icon(icon_name, 24))
-
-    title_label = QLabel(title)
-    title_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-    title_label.setStyleSheet("font-weight: 600;")
-
-    detail_label = QLabel(detail)
-    detail_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-    detail_label.setStyleSheet("font-size: 10px;")
-
-    if icon_name == "usb":
-      self.dongle_detail = detail_label
-    elif icon_name == "cable":
-      self.usb_detail = detail_label
-    elif icon_name == "battery":
-      self.battery_value = title_label
-      self.battery_status = detail_label
-
-    layout.addWidget(icon, alignment=Qt.AlignmentFlag.AlignCenter)
-    layout.addWidget(title_label)
-    layout.addWidget(detail_label)
-
-    return container
 
   def _draw_icon(self, name: str, size: int) -> QPixmap:
     pixmap = QPixmap(size, size)
@@ -1120,7 +1062,6 @@ class TrayPanel(QWidget):
   def _add_combo(
     self,
     layout: QVBoxLayout,
-    name: str | None,
     options: list[str],
   ) -> tuple[QWidget, QComboBox]:
     container = QWidget()
@@ -1136,9 +1077,6 @@ class TrayPanel(QWidget):
 
     combo.setMinimumContentsLength(12)
     combo.currentTextChanged.connect(combo.setToolTip)
-
-    if name is not None:
-      row.addWidget(QLabel(name))
 
     row.addWidget(combo, 1)
     layout.addWidget(container)
@@ -1285,43 +1223,3 @@ class TrayController:
     )
 
     self.panel.move(x, y)
-
-
-def main():
-  app = QApplication(sys.argv)
-  app.setApplicationName("ArctisTray")
-  app.setQuitOnLastWindowClosed(False)
-
-  if not QSystemTrayIcon.isSystemTrayAvailable():
-    print("System tray is not available.")
-    return 1
-
-  controller = TrayController(app)
-
-  interrupt_requested = [False]
-
-  def handle_sigint(_signum, _frame):
-    interrupt_requested[0] = True
-
-  previous_handler = signal.signal(
-    signal.SIGINT,
-    handle_sigint,
-  )
-
-  interrupt_timer = QTimer()
-  interrupt_timer.timeout.connect(
-    lambda: app.quit()
-    if interrupt_requested[0]
-    else None
-  )
-  interrupt_timer.start(200)
-
-  try:
-    return app.exec()
-  finally:
-    interrupt_timer.stop()
-    signal.signal(signal.SIGINT, previous_handler)
-
-
-if __name__ == "__main__":
-  sys.exit(main())
