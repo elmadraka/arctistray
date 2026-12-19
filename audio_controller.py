@@ -8,6 +8,7 @@ import logging
 from dataclasses import dataclass, replace
 
 from audio_discovery import AudioDiscovery
+from app_settings import AppSettings
 
 logger = logging.getLogger(__name__)
 
@@ -49,12 +50,13 @@ class AudioController:
 
   PENDING_DEFAULT_DEVICE_CHANGE_TIMEOUT = 5.0
 
-  def __init__(self, arctis_device, discovery=None):
+  def __init__(self, arctis_device, discovery=None, *, settings=None):
     self._arctis_device = arctis_device
     self._discovery = (
       discovery if discovery is not None else AudioDiscovery()
     )
 
+    self._settings = settings if settings is not None else AppSettings()
     self._state = AudioControllerState()
     self._arctis_pnp_ids = {
       "output": None,
@@ -88,7 +90,33 @@ class AudioController:
   def state(self):
     with self._state_lock:
       return self._state
-  
+
+  def _get_configured_restore_output(self):
+    endpoint_id = self._settings.restore_output
+
+    if endpoint_id is None:
+      return None
+
+    for device in (self._catalog or {}).get("outputs", []):
+      candidate = device.get("id")
+
+      if not candidate or candidate.casefold() != endpoint_id.casefold():
+        continue
+
+      try:
+        if self._discovery.is_endpoint_available(candidate):
+          return candidate
+      except Exception:
+        logger.exception("Failed to check configured restoration output.")
+
+      break
+
+    logger.debug("Configured restoration output is unavailable: %s", endpoint_id)
+    return None
+
+  def update_settings(self, settings):
+    self._enqueue_event("settings_changed", {"settings": settings})
+
   def add_listener(self, callback):
     if not callable(callback):
       raise TypeError("callback must be callable")
@@ -153,20 +181,29 @@ class AudioController:
     for event, callback in self._discovery_callbacks.items():
       self._discovery.remove_listener(event, callback)
 
-  def _restore_original_output_devices(self):
-    """Restore the original output devices if there was no manual override."""
+  def _restore_output_devices(self):
+    """Restore the configured or original output devices."""
     original_devices = self._original_output_devices
 
     if original_devices is None:
       return
 
     try:
-      if not self.state.manual_output_override:
-        self._switch_output({
-          "console": original_devices.console,
-          "multimedia": original_devices.multimedia,
-          "communications": original_devices.communications,
-        })
+      if self.state.manual_output_override:
+        return
+
+      devices = {
+        "console": original_devices.console,
+        "multimedia": original_devices.multimedia,
+        "communications": original_devices.communications,
+      }
+
+      configured_output = self._get_configured_restore_output()
+
+      if configured_output is not None:
+        devices = dict.fromkeys(devices, configured_output)
+
+      self._switch_output(devices)
     finally:
       self._original_output_devices = None
 
@@ -251,7 +288,7 @@ class AudioController:
     worker_stopped = not worker.is_alive()
 
     if worker_stopped:
-      self._restore_original_output_devices()
+      self._restore_output_devices()
 
     if discovery_stopped and worker_stopped:
       self._set_state(status="stopped")
@@ -304,6 +341,8 @@ class AudioController:
       self._process_discovery_error(payload)
     elif event == "device_event":
       self._process_device_event(payload["event"])
+    elif event == "settings_changed":
+      self._settings = payload["settings"]
 
   def _process_refresh_finished(self, payload):
     status = payload.get("status")
@@ -565,7 +604,7 @@ class AudioController:
         self._activate_arctis_output(event.state.headset_on)
 
       elif event.state.headset_on == "off":
-        self._restore_original_output_devices()
+        self._restore_output_devices()
 
       return
 
@@ -581,7 +620,7 @@ class AudioController:
       event.event_type == "dongle_connection_changed"
       and not event.state.dongle_connected
     ):
-      self._restore_original_output_devices()
+      self._restore_output_devices()
 
     previous_output_id = self.state.arctis_endpoints.output_id
     self._update_arctis_pnp_ids(event.state)

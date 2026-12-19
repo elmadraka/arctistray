@@ -10,7 +10,8 @@ from arctis_device import ArctisDevice
 from audio_controller import AudioController
 from tray_ui import TrayController, show_already_running
 from windows_single_instance import single_instance
-from app_settings import portable_path
+from app_settings import load_settings, portable_path, save_settings
+from dataclasses import replace
 
 import logging
 
@@ -80,17 +81,67 @@ def run_application(args, qt_args):
     show_panel=args.debug and not args.startup,
   )
 
+  settings = load_settings()
+  audio_catalog = {}
+
+  controller.panel.update_output_devices(
+    audio_catalog,
+    settings.restore_output,
+  )
+
   pending_events = queue.Queue()
 
   def on_device_event(event):
-    pending_events.put(event)
+    pending_events.put(("device", None))
 
   device = ArctisDevice(
     "arctis_7_plus.yml",
     on_event=on_device_event,
   )
-  
-  audio_controller = AudioController(device)
+
+  audio_controller = AudioController(
+    device,
+    settings=settings,
+  )
+
+  def on_audio_event(_controller, event, **payload):
+    if event == "audio_devices_changed":
+      pending_events.put(("audio_catalog", payload["catalog"]))
+
+  audio_controller.add_listener(on_audio_event)
+
+  def on_restore_output_changed(index):
+    nonlocal settings
+
+    endpoint_id = controller.panel.output_combo.itemData(index)
+
+    updated_settings = replace(
+      settings,
+      restore_output=endpoint_id,
+    )
+
+    if updated_settings == settings:
+      return
+
+    try:
+      save_settings(updated_settings)
+    except OSError:
+      logger.exception("Failed to save settings.")
+
+      controller.panel.update_output_devices(
+        audio_catalog,
+        settings.restore_output,
+      )
+
+      controller.panel.show_settings_save_error()
+      return
+
+    settings = updated_settings
+    audio_controller.update_settings(settings)
+
+  controller.panel.output_combo.activated.connect(
+    on_restore_output_changed
+  )
 
   try:
     audio_controller.start()
@@ -105,19 +156,33 @@ def run_application(args, qt_args):
   )
 
   def refresh_device_state():
-    changed = False
+    nonlocal audio_catalog
+
+    device_changed = False
+    catalog_changed = False
 
     while True:
       try:
-        pending_events.get_nowait()
-        changed = True
+        event, payload = pending_events.get_nowait()
       except queue.Empty:
         break
 
-    if changed:
+      if event == "device":
+        device_changed = True
+      elif event == "audio_catalog":
+        audio_catalog = payload
+        catalog_changed = True
+
+    if device_changed:
       controller.panel.update_device_state(
         device.name,
         device.state,
+      )
+
+    if catalog_changed:
+      controller.panel.update_output_devices(
+        audio_catalog,
+        settings.restore_output,
       )
 
   update_timer = QTimer(app)
@@ -156,7 +221,6 @@ def run_application(args, qt_args):
   finally:
     interrupt_timer.stop()
     signal.signal(signal.SIGINT, previous_handler)
-
 
 if __name__ == "__main__":
   sys.exit(main())

@@ -5,6 +5,7 @@ import time
 
 import audio_controller
 from types import SimpleNamespace
+from app_settings import AppSettings
 
 class FakeThread:
   def __init__(self, target, **kwargs):
@@ -35,6 +36,7 @@ class FakeAudioDiscovery:
     self.set_default_device_errors = {}
     self.default_device_calls = []
     self.default_device_errors = {}
+    self.available_endpoints = set()
     self.default_devices = {
       flow: {
         "console": None,
@@ -43,6 +45,9 @@ class FakeAudioDiscovery:
       }
       for flow in ("output", "input")
     }
+
+  def is_endpoint_available(self, endpoint_id):
+    return endpoint_id in self.available_endpoints
 
   def add_listener(self, event, callback):
     self.listeners.setdefault(event, [])
@@ -107,13 +112,14 @@ class FakeArctisDevice:
     for callback in tuple(self.listeners):
       callback(event)
 
-def create_controller(discovery=None, device=None):
+def create_controller(discovery=None, device=None, settings=None):
   if device is None:
     device = FakeArctisDevice()
 
   return audio_controller.AudioController(
     device,
     discovery,
+    settings=settings,
   )
 
 # ============================================================
@@ -1760,3 +1766,157 @@ class TestAutomaticDeviceSwitching:
       ]
 
 # END TestAutomaticDeviceSwitching
+
+class TestConfiguredOutputRestoration:
+  @pytest.mark.parametrize(
+    ("listed", "available", "manual_override", "expected"),
+    [
+      (True, True, False, "fixed"),
+      (True, False, False, "previous"),
+      (False, True, False, "previous"),
+      (True, None, False, "previous"),
+      (True, True, True, None),
+    ],
+  )
+  def test_configured_output_restoration(
+    self,
+    monkeypatch,
+    listed,
+    available,
+    manual_override,
+    expected,
+  ):
+    discovery = FakeAudioDiscovery()
+
+    original_devices = {
+      "console": "previous-console",
+      "multimedia": "previous-multimedia",
+      "communications": "previous-communications",
+    }
+
+    discovery.default_devices["output"] = original_devices.copy()
+
+    if available is None:
+      def fail_availability(endpoint_id):
+        raise OSError("Availability check failed")
+
+      monkeypatch.setattr(
+        discovery,
+        "is_endpoint_available",
+        fail_availability,
+      )
+    elif available:
+      discovery.available_endpoints.add("fixed-output")
+
+    controller = create_controller(
+      discovery,
+      settings=AppSettings(
+        restore_output="fixed-output",
+      ),
+    )
+
+    controller._process_refresh_finished({
+      "status": "ready",
+      "catalog": {
+        "devices": [],
+        "outputs": [
+          {
+            "id": "fixed-output",
+            "available": True,
+          },
+        ] if listed else [],
+        "inputs": [],
+      },
+    })
+
+    controller._set_state(
+      arctis_endpoints=audio_controller.ArctisAudioEndpoints(
+        output_id="arctis-output",
+      )
+    )
+
+    controller._process_device_event(
+      SimpleNamespace(
+        event_type="headset_power_changed",
+        state=SimpleNamespace(headset_on="on"),
+      )
+    )
+
+    controller._set_state(
+      manual_output_override=manual_override,
+    )
+
+    controller._process_device_event(
+      SimpleNamespace(
+        event_type="headset_power_changed",
+        state=SimpleNamespace(headset_on="off"),
+      )
+    )
+
+    if expected is None:
+      assert len(discovery.set_default_device_calls) == 1
+    else:
+      assert len(discovery.set_default_device_calls) == 2
+
+      expected_devices = (
+        dict.fromkeys(original_devices, "fixed-output")
+        if expected == "fixed"
+        else original_devices
+      )
+
+      assert discovery.set_default_device_calls[-1] == {
+        "flow": "output",
+        "devices": expected_devices,
+      }
+
+    assert controller._original_output_devices is None
+
+  def test_does_not_restore_without_previous_switch(self):
+    discovery = FakeAudioDiscovery()
+    discovery.available_endpoints.add("fixed-output")
+
+    controller = create_controller(
+      discovery,
+      settings=AppSettings(
+        restore_output="fixed-output",
+      ),
+    )
+
+    controller._catalog = {
+      "outputs": [
+        {
+          "id": "fixed-output",
+          "available": True,
+        },
+      ],
+    }
+
+    controller._restore_output_devices()
+
+    assert discovery.set_default_device_calls == []
+
+class TestSettings:
+  def test_settings_change_is_processed_by_worker(self, monkeypatch):
+    monkeypatch.setattr(
+      audio_controller.threading,
+      "Thread",
+      FakeThread,
+    )
+
+    controller = create_controller(FakeAudioDiscovery())
+    controller.start()
+
+    settings = AppSettings(
+      restore_output="speakers",
+    )
+
+    controller.update_settings(settings)
+
+    assert controller._settings == AppSettings()
+
+    event, payload = controller._event_queue.get_nowait()
+
+    controller._process_event(event, payload)
+
+    assert controller._settings == settings
+    assert controller.stop() is True

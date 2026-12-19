@@ -52,9 +52,6 @@ TRANSLATIONS = {
     "usb_cable": "Cable USB",
     "output_restoration": "Restauración de salida",
     "automatic_output": "Automática (última salida)",
-    "arctis_output": "SteelSeries Arctis 7+",
-    "speakers": "Altavoces",
-    "external_headphones": "Auriculares externos",
     "auto_input": "Cambiar entrada automáticamente",
     "arctis_microphone": "Micrófono Arctis 7+",
     "external_microphone": "Micrófono externo",
@@ -64,6 +61,9 @@ TRANSLATIONS = {
     "unpin": "Desfijar ventana",
     "already_running": "ArctisTray ya está funcionando.",
     "started": "ArctisTray se ha iniciado.",
+    "selected_output": "Salida configurada",
+    "unavailable": "No disponible",
+    "settings_save_failed": "No se ha podido guardar la configuración.",
   },
   "en": {
     "unknown": "Unknown",
@@ -76,9 +76,6 @@ TRANSLATIONS = {
     "usb_cable": "USB cable",
     "output_restoration": "Output restoration",
     "automatic_output": "Automatic (last output)",
-    "arctis_output": "SteelSeries Arctis 7+",
-    "speakers": "Speakers",
-    "external_headphones": "External headphones",
     "auto_input": "Change input automatically",
     "arctis_microphone": "Arctis 7+ microphone",
     "external_microphone": "External microphone",
@@ -88,6 +85,9 @@ TRANSLATIONS = {
     "unpin": "Unpin window",
     "already_running": "ArctisTray is already running.",
     "started": "ArctisTray has started.",
+    "selected_output": "Configured output",
+    "unavailable": "Unavailable",
+    "settings_save_failed": "Settings could not be saved.",
   },
 }
 
@@ -192,6 +192,48 @@ class TrayPanel(QWidget):
   def _quit_application(self):
     QApplication.quit()
 
+  def update_output_devices(self, catalog, selected_id):
+    combo = self.output_combo
+    combo.clear()
+    combo.addItem(self._tr("automatic_output"), None)
+
+    selected_index = 0
+
+    for device in catalog.get("outputs", []):
+      endpoint_id = device["id"]
+      combo.addItem(device["name"], endpoint_id)
+
+      if selected_id and endpoint_id.casefold() == selected_id.casefold():
+        selected_index = combo.count() - 1
+
+    if selected_id is not None and selected_index == 0:
+      name = self._tr("selected_output")
+
+      for device in catalog.get("devices", []):
+        endpoint_id = device.get("id")
+
+        if (
+          device.get("flow") == "output"
+          and endpoint_id
+          and endpoint_id.casefold() == selected_id.casefold()
+        ):
+          name = device["name"]
+          break
+
+      combo.addItem(
+        f"{name} ({self._tr('unavailable')})",
+        selected_id,
+      )
+      selected_index = combo.count() - 1
+
+    combo.setCurrentIndex(selected_index)
+
+  def show_settings_save_error(self):
+    QMessageBox.warning(
+      self,
+      "ArctisTray",
+      self._tr("settings_save_failed"),
+    )
 
   def update_device_state(self, device_name, state):
     self.device_name.setText(device_name)
@@ -386,9 +428,6 @@ class TrayPanel(QWidget):
       None,
       [
         self._tr("automatic_output"),
-        self._tr("arctis_output"),
-        self._tr("speakers"),
-        self._tr("external_headphones"),
       ],
     )
 
