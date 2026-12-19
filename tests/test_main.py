@@ -3,13 +3,16 @@ import main as application
 
 from contextlib import nullcontext
 from unittest.mock import Mock
+from types import SimpleNamespace
 import app_settings
 
 @pytest.mark.parametrize(
   ("arguments", "show_notice"),
   [
     ([], True),
+    (["--debug"], True),
     (["--startup"], False),
+    (["--startup", "--debug"], False),
   ],
 )
 def test_duplicate_instance(monkeypatch, arguments, show_notice):
@@ -32,7 +35,7 @@ def test_duplicate_instance(monkeypatch, arguments, show_notice):
 
   monkeypatch.setattr(application, "run_application", run_application)
   monkeypatch.setattr(application, "QApplication", qt_app)
-  monkeypatch.setattr(application, "show_already_running", notice)
+  monkeypatch.setattr(application, "show_notification", notice)
   monkeypatch.setattr(application, "configure_logging", configure_logging)
 
   assert application.main() == 0
@@ -42,7 +45,15 @@ def test_duplicate_instance(monkeypatch, arguments, show_notice):
 
   if show_notice:
     qt_app.assert_called_once()
-    notice.assert_called_once()
+    notice.assert_called_once_with("already_running")
+
+    app = qt_app.return_value
+
+    app.setQuitOnLastWindowClosed.assert_called_once_with(False)
+    notice.return_value.destroyed.connect.assert_called_once_with(
+      app.quit
+    )
+    app.exec.assert_called_once()
   else:
     qt_app.assert_not_called()
     notice.assert_not_called()
@@ -219,3 +230,52 @@ def test_startup_read_error(startup_controls):
   panel.show_startup_save_error.assert_not_called()
 
   write.assert_not_called()
+
+@pytest.mark.parametrize(
+  ("debug", "startup", "show_notice"),
+  [
+    (False, False, True),
+    (True, False, False),
+    (False, True, False),
+    (True, True, False),
+  ],
+)
+def test_first_instance_notification(
+  monkeypatch,
+  debug,
+  startup,
+  show_notice,
+):
+  for name in (
+    "QApplication",
+    "QSystemTrayIcon",
+    "TrayController",
+    "configure_startup",
+    "load_settings",
+    "ArctisDevice",
+    "AudioController",
+    "QTimer",
+    "show_notification",
+  ):
+    monkeypatch.setattr(application, name, Mock())
+
+  monkeypatch.setattr(
+    application,
+    "signal",
+    Mock(SIGINT=application.signal.SIGINT),
+  )
+
+  app = application.QApplication.return_value
+  app.exec.return_value = 0
+
+  args = SimpleNamespace(
+    debug=debug,
+    startup=startup,
+  )
+
+  assert application.run_application(args, []) == 0
+
+  if show_notice:
+    application.show_notification.assert_called_once_with("started")
+  else:
+    application.show_notification.assert_not_called()

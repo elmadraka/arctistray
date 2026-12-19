@@ -8,7 +8,7 @@ from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 
 from arctis_device import ArctisDevice
 from audio_controller import AudioController
-from tray_ui import TrayController, show_already_running
+from tray_ui import TrayController, show_notification
 from windows_single_instance import single_instance
 from app_settings import load_settings, portable_path, save_settings
 from dataclasses import replace
@@ -85,7 +85,12 @@ def main():
       if not args.startup:
         app = QApplication([sys.argv[0], *qt_args])
         app.setApplicationName("ArctisTray")
-        show_already_running()
+        app.setQuitOnLastWindowClosed(False)
+
+        notification = show_notification("already_running")
+        notification.destroyed.connect(app.quit)
+        app.exec()
+
       return 0
 
     configure_logging(args.debug)
@@ -258,7 +263,7 @@ def run_application(args, qt_args):
   interrupt_timer.start(200)
 
   if not args.startup and not args.debug:
-    QTimer.singleShot(0, controller.show_started_notification)
+    notification = show_notification("started")
 
   try:
     return app.exec()

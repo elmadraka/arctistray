@@ -59,8 +59,8 @@ TRANSLATIONS = {
     "exit": "Salir",
     "pin": "Fijar ventana",
     "unpin": "Desfijar ventana",
-    "already_running": "ArctisTray ya está funcionando.",
-    "started": "ArctisTray se ha iniciado.",
+    "already_running": "Ya está funcionando.",
+    "started": "Se ha iniciado correctamente.",
     "selected_output": "Salida configurada",
     "unavailable": "No disponible",
     "settings_save_failed": "No se ha podido guardar la configuración.",
@@ -84,8 +84,8 @@ TRANSLATIONS = {
     "exit": "Exit",
     "pin": "Pin window",
     "unpin": "Unpin window",
-    "already_running": "ArctisTray is already running.",
-    "started": "ArctisTray has started.",
+    "already_running": "Already running.",
+    "started": "Started successfully.",
     "selected_output": "Configured output",
     "unavailable": "Unavailable",
     "settings_save_failed": "Settings could not be saved.",
@@ -101,14 +101,154 @@ def _get_language():
     else "en"
   )
 
-def show_already_running():
-  message = QMessageBox()
-  message.setWindowTitle("ArctisTray")
-  message.setText(TRANSLATIONS[_get_language()]["already_running"])
-  message.setIcon(QMessageBox.Icon.Information)
-  message.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
-  QTimer.singleShot(3000, message.accept)
-  message.exec()
+def _create_app_icon() -> QIcon:
+  pixmap = QPixmap(64, 64)
+  pixmap.fill(Qt.GlobalColor.transparent)
+
+  painter = QPainter(pixmap)
+  painter.setRenderHint(
+    QPainter.RenderHint.Antialiasing
+  )
+
+  palette = QApplication.palette()
+  color = palette.color(palette.ColorRole.WindowText)
+
+  pen = QPen(color, 5)
+  pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+  pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+
+  painter.setPen(pen)
+
+  path = QPainterPath()
+  path.moveTo(12, 35)
+  path.cubicTo(12, 5, 52, 5, 52, 35)
+
+  painter.drawPath(path)
+
+  painter.drawRoundedRect(
+    QRectF(8, 31, 11, 21),
+    4,
+    4,
+  )
+
+  painter.drawRoundedRect(
+    QRectF(45, 31, 11, 21),
+    4,
+    4,
+  )
+
+  painter.end()
+
+  return QIcon(pixmap)
+
+
+def show_notification(message_key):
+  notification = QWidget(
+    None,
+    Qt.WindowType.Tool
+    | Qt.WindowType.FramelessWindowHint
+    | Qt.WindowType.WindowStaysOnTopHint
+    | Qt.WindowType.WindowDoesNotAcceptFocus,
+  )
+
+  notification.setAttribute(
+    Qt.WidgetAttribute.WA_ShowWithoutActivating
+  )
+  notification.setAttribute(
+    Qt.WidgetAttribute.WA_TranslucentBackground
+  )
+  notification.setAttribute(
+    Qt.WidgetAttribute.WA_DeleteOnClose
+  )
+  notification.setAttribute(
+    Qt.WidgetAttribute.WA_QuitOnClose,
+    False,
+  )
+
+  palette = QApplication.palette()
+  dark = palette.color(palette.ColorRole.Window).lightness() < 128
+
+  background = "#202124" if dark else "#fafafa"
+  border = "#424448" if dark else "#d5d5d5"
+  foreground = "#eeeeee" if dark else "#202124"
+  secondary = "#b9bbbf" if dark else "#555555"
+
+  card = QFrame()
+  card.setObjectName("notificationCard")
+  card.setMinimumHeight(64)
+  card.setStyleSheet(
+    "QFrame#notificationCard {"
+    f"background-color: {background};"
+    f"border: 1px solid {border};"
+    "border-radius: 12px;"
+    "}"
+  )
+
+  row = QHBoxLayout(card)
+  row.setContentsMargins(14, 12, 14, 12)
+  row.setSpacing(12)
+
+  icon = QLabel()
+  icon.setPixmap(_create_app_icon().pixmap(32, 32))
+  row.addWidget(icon, 0, Qt.AlignmentFlag.AlignVCenter)
+
+  content = QVBoxLayout()
+  content.setSpacing(0)
+  content.setAlignment(Qt.AlignmentFlag.AlignVCenter)
+
+  title = QLabel("ArctisTray")
+  title.setStyleSheet(
+    f"color: {foreground}; font-weight: 600;"
+  )
+
+  translations = TRANSLATIONS[_get_language()]
+
+  message = QLabel(translations[message_key])
+  message.setStyleSheet(f"color: {secondary};")
+  message.setWordWrap(False)
+
+  message.setMinimumWidth(
+    max(
+      message.fontMetrics().horizontalAdvance(translations[key])
+      for key in ("started", "already_running")
+    )
+  )
+
+  content.addWidget(title)
+  content.addWidget(message)
+  row.addLayout(content, 1)
+
+  layout = QVBoxLayout(notification)
+  layout.setContentsMargins(0, 0, 0, 0)
+  layout.addWidget(card)
+
+  notification.setFixedWidth(max(300, layout.sizeHint().width()))
+  notification.adjustSize()
+
+  screen = QApplication.primaryScreen()
+
+  if screen is not None:
+    available = screen.availableGeometry()
+
+    notification.move(
+      max(
+        available.left(),
+        available.right() - notification.width() + 1 - 16,
+      ),
+      max(
+        available.top(),
+        available.bottom() - notification.height() + 1 - 16,
+      ),
+    )
+
+  timer = QTimer(notification)
+  timer.setSingleShot(True)
+  timer.timeout.connect(notification.close)
+  timer.start(3000)
+
+  notification.show()
+
+  return notification
 
 class MixDialSlider(QSlider):
   def paintEvent(self, event):
@@ -713,7 +853,7 @@ class TrayController:
     self.panel.resized.connect(self._on_panel_resized)
 
     self.tray = QSystemTrayIcon()
-    self.tray.setIcon(self._create_icon())
+    self.tray.setIcon(_create_app_icon())
     self.tray.setToolTip("ArctisTray")
 
     self.tray.activated.connect(
@@ -782,7 +922,7 @@ class TrayController:
     return QIcon(pixmap)
 
   def _update_icon(self, *_args):
-    self.tray.setIcon(self._create_icon())
+    self.tray.setIcon(_create_app_icon())
 
   def _on_tray_activated(self, reason):
     if reason in (
