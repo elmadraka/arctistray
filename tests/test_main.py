@@ -3,7 +3,7 @@ import main as application
 
 from contextlib import nullcontext
 from unittest.mock import Mock
-
+import app_settings
 
 @pytest.mark.parametrize(
   ("arguments", "show_notice"),
@@ -93,9 +93,9 @@ def test_logging_only_enabled_in_debug(monkeypatch, tmp_path, frozen):
     expected_path = tmp_path / "ArctisTray-beta_log.log"
   else:
     monkeypatch.setattr(
-      application,
+      app_settings,
       "__file__",
-      str(tmp_path / "main.py"),
+      str(tmp_path / "app_settings.py"),
     )
     expected_path = tmp_path / "ArctisTray_log.log"
 

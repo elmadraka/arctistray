@@ -10,9 +10,9 @@ from arctis_device import ArctisDevice
 from audio_controller import AudioController
 from tray_ui import TrayController, show_already_running
 from windows_single_instance import single_instance
+from app_settings import portable_path
 
 import logging
-from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
@@ -21,12 +21,8 @@ def configure_logging(debug):
   if not debug:
     return
 
-  if getattr(sys, "frozen", False):
-    executable = Path(sys.executable)
-    log_path = executable.with_name(f"{executable.stem}_log.log")
-  else:
-    log_path = Path(__file__).resolve().with_name("ArctisTray_log.log")
-
+  log_path = portable_path("_log.log")
+  
   logging.basicConfig(
     filename=log_path,
     filemode="w",

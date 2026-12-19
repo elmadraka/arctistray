@@ -5,3 +5,5 @@ __pycache__/
 build/
 dist/
 *_log.log
+*_settings.json
+*_settings.json.tmp
