@@ -1,6 +1,6 @@
 import pytest
 
-from types import SimpleNamespace
+from app_settings import AppSettings
 from tray_ui import TrayPanel, TRANSLATIONS
 
 
@@ -22,6 +22,27 @@ class FakeCombo:
     self.current_index = index
 
 
+class FakeCheckBox:
+  def __init__(self):
+    self.checked = False
+
+  def setChecked(self, checked):
+    self.checked = checked
+
+
+class FakePanel:
+  update_audio_devices = TrayPanel.update_audio_devices
+  _populate_audio_combo = TrayPanel._populate_audio_combo
+
+  def __init__(self):
+    self.output_combo = FakeCombo()
+    self.input_combo = FakeCombo()
+    self.auto_input = FakeCheckBox()
+
+  def _tr(self, key):
+    return TRANSLATIONS["es"][key]
+
+
 @pytest.mark.parametrize(
   ("selected_id", "expected_index", "expected_last"),
   [
@@ -36,12 +57,7 @@ def test_output_device_selection(
   expected_index,
   expected_last,
 ):
-  combo = FakeCombo()
-
-  panel = SimpleNamespace(
-    output_combo=combo,
-    _tr=TRANSLATIONS["es"].__getitem__,
-  )
+  panel = FakePanel()
 
   catalog = {
     "outputs": [
@@ -60,12 +76,64 @@ def test_output_device_selection(
     ],
   }
 
-  TrayPanel.update_output_devices(
-    panel,
+  panel.update_audio_devices(
     catalog,
-    selected_id,
+    AppSettings(restore_output=selected_id),
   )
+
+  combo = panel.output_combo
 
   assert combo.items[0] == ("Automática (última salida)", None)
   assert combo.items[-1] == expected_last
   assert combo.current_index == expected_index
+
+
+@pytest.mark.parametrize(
+  ("enabled", "selected_id", "expected_index", "expected_last"),
+  [
+    (False, None, 0, ("Micrófono", "mic")),
+    (True, None, 0, ("Micrófono", "mic")),
+    (True, "MIC", 1, ("Micrófono", "mic")),
+    (False, "old", 2, ("Micrófono USB (No disponible)", "old")),
+    (True, "missing", 2, ("Entrada configurada (No disponible)", "missing")),
+  ],
+)
+def test_input_device_selection(
+  enabled,
+  selected_id,
+  expected_index,
+  expected_last,
+):
+  panel = FakePanel()
+
+  catalog = {
+    "inputs": [
+      {
+        "id": "mic",
+        "name": "Micrófono",
+      },
+    ],
+    "devices": [
+      {
+        "id": "old",
+        "flow": "input",
+        "name": "Micrófono USB",
+        "available": False,
+      },
+    ],
+  }
+
+  panel.update_audio_devices(
+    catalog,
+    AppSettings(
+      auto_input=enabled,
+      input_device=selected_id,
+    ),
+  )
+
+  combo = panel.input_combo
+
+  assert combo.items[0] == ("Seleccionar micrófono", None)
+  assert combo.items[-1] == expected_last
+  assert combo.current_index == expected_index
+  assert panel.auto_input.checked is enabled

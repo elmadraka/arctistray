@@ -64,7 +64,10 @@ class AudioController:
     }
     self._catalog = None
     self._default_devices_loaded = set()
-    self._original_output_devices = None
+    self._original_devices = {
+      "output": None,
+      "input": None,
+    }
     self._pending_default_device_changes = {}
     self._state_lock = threading.RLock()
 
@@ -91,13 +94,11 @@ class AudioController:
     with self._state_lock:
       return self._state
 
-  def _get_configured_restore_output(self):
-    endpoint_id = self._settings.restore_output
-
+  def _get_available_endpoint(self, flow, endpoint_id):
     if endpoint_id is None:
       return None
 
-    for device in (self._catalog or {}).get("outputs", []):
+    for device in (self._catalog or {}).get(f"{flow}s", []):
       candidate = device.get("id")
 
       if not candidate or candidate.casefold() != endpoint_id.casefold():
@@ -107,11 +108,11 @@ class AudioController:
         if self._discovery.is_endpoint_available(candidate):
           return candidate
       except Exception:
-        logger.exception("Failed to check configured restoration output.")
+        logger.exception("Failed to check configured %s endpoint.", flow)
 
       break
 
-    logger.debug("Configured restoration output is unavailable: %s", endpoint_id)
+    logger.debug("Configured %s endpoint is unavailable: %s", flow, endpoint_id)
     return None
 
   def update_settings(self, settings):
@@ -181,15 +182,26 @@ class AudioController:
     for event, callback in self._discovery_callbacks.items():
       self._discovery.remove_listener(event, callback)
 
-  def _restore_output_devices(self):
-    """Restore the configured or original output devices."""
-    original_devices = self._original_output_devices
+  def _save_original_devices(self, flow):
+    if flow not in self._default_devices_loaded:
+      return
+
+    if self._original_devices[flow] is not None:
+      return
+
+    self._original_devices[flow] = getattr(
+      self.state,
+      f"default_{flow}",
+    )
+
+  def _restore_devices(self, flow):
+    original_devices = self._original_devices[flow]
 
     if original_devices is None:
       return
 
     try:
-      if self.state.manual_output_override:
+      if getattr(self.state, f"manual_{flow}_override"):
         return
 
       devices = {
@@ -198,26 +210,22 @@ class AudioController:
         "communications": original_devices.communications,
       }
 
-      configured_output = self._get_configured_restore_output()
+      if flow == "output":
+        configured_output = self._get_available_endpoint(
+          "output",
+          self._settings.restore_output,
+        )
 
-      if configured_output is not None:
-        devices = dict.fromkeys(devices, configured_output)
+        if configured_output is not None:
+          devices = dict.fromkeys(devices, configured_output)
 
-      self._switch_output(devices)
+      self._switch_devices(flow, devices)
     finally:
-      self._original_output_devices = None
+      self._original_devices[flow] = None
 
-  def _save_original_output_devices(self):
-    """Save the current default output devices before automatic switching."""
-    if "output" not in self._default_devices_loaded:
-      return
-
-    if self._original_output_devices is not None:
-      return
-
-    self._original_output_devices = replace(
-      self.state.default_output,
-    )
+  def _restore_audio_devices(self):
+    self._restore_devices("output")
+    self._restore_devices("input")
 
   def start(self):
     """Start the controller worker and audio discovery."""
@@ -288,7 +296,7 @@ class AudioController:
     worker_stopped = not worker.is_alive()
 
     if worker_stopped:
-      self._restore_output_devices()
+      self._restore_audio_devices()
 
     if discovery_stopped and worker_stopped:
       self._set_state(status="stopped")
@@ -303,8 +311,7 @@ class AudioController:
 
     return False
 
-  def _activate_arctis_output(self, headset_on):
-    """Select the Arctis output when automatic switching is possible."""
+  def _activate_audio_devices(self, headset_on):
     output_id = self.state.arctis_endpoints.output_id
 
     if (
@@ -315,11 +322,37 @@ class AudioController:
     ):
       return
 
-    self._save_original_output_devices()
-    self._switch_output({
+    self._save_original_devices("output")
+
+    if self._switch_devices("output", {
       "console": output_id,
       "multimedia": output_id,
       "communications": output_id,
+    }):
+      self._activate_configured_input()
+
+  def _activate_configured_input(self):
+    if (
+      not self._settings.auto_input
+      or self.state.manual_input_override
+      or "input" not in self._default_devices_loaded
+    ):
+      return
+
+    input_id = self._get_available_endpoint(
+      "input",
+      self._settings.input_device,
+    )
+
+    if input_id is None:
+      return
+
+    self._save_original_devices("input")
+
+    self._switch_devices("input", {
+      "console": input_id,
+      "multimedia": input_id,
+      "communications": input_id,
     })
 
   def _consume_events(self):
@@ -362,7 +395,7 @@ class AudioController:
         device_state = self._arctis_device.state
         self._update_arctis_pnp_ids(device_state)
         self._load_default_devices()
-        self._activate_arctis_output(device_state.headset_on)
+        self._activate_audio_devices(device_state.headset_on)
 
         self._emit(
           "audio_devices_changed",
@@ -455,8 +488,8 @@ class AudioController:
     change = (flow, role, endpoint_id)
     deadline = self._pending_default_device_changes.get(change)
 
-    if deadline is None and flow == "output":
-      self._set_state(manual_output_override=True)
+    if deadline is None:
+      self._set_state(**{f"manual_{flow}_override": True})
 
     field = "default_output" if flow == "output" else "default_input"
 
@@ -563,13 +596,12 @@ class AudioController:
         endpoints=endpoints,
       )
 
-  def _switch_output(self, devices):
-    """Switch Windows output roles to the specified devices."""
-    if not devices or self.state.manual_output_override:
-      return
+  def _switch_devices(self, flow, devices):
+    if not devices or getattr(self.state, f"manual_{flow}_override"):
+      return False
 
     pending = {
-      ("output", role, endpoint_id)
+      (flow, role, endpoint_id)
       for role, endpoint_id in devices.items()
     }
 
@@ -582,29 +614,34 @@ class AudioController:
       self._pending_default_device_changes[change] = deadline
 
     try:
-      changed_roles = self._discovery.set_default_devices("output", devices)
+      changed_roles = self._discovery.set_default_devices(flow, devices)
     except Exception as exc:
       for change in pending:
         self._pending_default_device_changes.pop(change, None)
-      self._emit("error", error=f"Failed to switch output devices: {exc}")
-      return
+      self._emit("error", error=f"Failed to switch {flow} devices: {exc}")
+      return False
 
     for role, endpoint_id in devices.items():
       if role not in changed_roles:
         self._pending_default_device_changes.pop(
-          ("output", role, endpoint_id),
+          (flow, role, endpoint_id),
           None,
         )
+
+    return True
 
   def _process_device_event(self, event):
     """Process an ArctisDevice event."""
     if event.event_type == "headset_power_changed":
       if event.state.headset_on == "on":
-        self._set_state(manual_output_override=False)
-        self._activate_arctis_output(event.state.headset_on)
+        self._set_state(
+          manual_output_override=False,
+          manual_input_override=False,
+        )
+        self._activate_audio_devices(event.state.headset_on)
 
       elif event.state.headset_on == "off":
-        self._restore_output_devices()
+        self._restore_audio_devices()
 
       return
 
@@ -620,12 +657,12 @@ class AudioController:
       event.event_type == "dongle_connection_changed"
       and not event.state.dongle_connected
     ):
-      self._restore_output_devices()
+      self._restore_audio_devices()
 
     previous_output_id = self.state.arctis_endpoints.output_id
     self._update_arctis_pnp_ids(event.state)
 
     if self.state.arctis_endpoints.output_id != previous_output_id:
-      self._activate_arctis_output(
+      self._activate_audio_devices(
         getattr(event.state, "headset_on", None)
       )

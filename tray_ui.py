@@ -53,8 +53,8 @@ TRANSLATIONS = {
     "output_restoration": "Restauración de salida",
     "automatic_output": "Automática (última salida)",
     "auto_input": "Cambiar entrada automáticamente",
-    "arctis_microphone": "Micrófono Arctis 7+",
-    "external_microphone": "Micrófono externo",
+    "select_input": "Seleccionar micrófono",
+    "selected_input": "Entrada configurada",
     "startup": "Iniciar con Windows",
     "exit": "Salir",
     "pin": "Fijar ventana",
@@ -77,8 +77,8 @@ TRANSLATIONS = {
     "output_restoration": "Output restoration",
     "automatic_output": "Automatic (last output)",
     "auto_input": "Change input automatically",
-    "arctis_microphone": "Arctis 7+ microphone",
-    "external_microphone": "External microphone",
+    "select_input": "Select microphone",
+    "selected_input": "Configured input",
     "startup": "Start with Windows",
     "exit": "Exit",
     "pin": "Pin window",
@@ -192,14 +192,39 @@ class TrayPanel(QWidget):
   def _quit_application(self):
     QApplication.quit()
 
-  def update_output_devices(self, catalog, selected_id):
-    combo = self.output_combo
+  def update_audio_devices(self, catalog, settings):
+    self._populate_audio_combo(
+      self.output_combo,
+      catalog,
+      "output",
+      settings.restore_output,
+      self._tr("automatic_output"),
+    )
+
+    self._populate_audio_combo(
+      self.input_combo,
+      catalog,
+      "input",
+      settings.input_device,
+      self._tr("select_input"),
+    )
+
+    self.auto_input.setChecked(settings.auto_input)
+
+  def _populate_audio_combo(
+    self,
+    combo,
+    catalog,
+    flow,
+    selected_id,
+    empty_text,
+  ):
     combo.clear()
-    combo.addItem(self._tr("automatic_output"), None)
+    combo.addItem(empty_text, None)
 
     selected_index = 0
 
-    for device in catalog.get("outputs", []):
+    for device in catalog.get(f"{flow}s", []):
       endpoint_id = device["id"]
       combo.addItem(device["name"], endpoint_id)
 
@@ -207,13 +232,13 @@ class TrayPanel(QWidget):
         selected_index = combo.count() - 1
 
     if selected_id is not None and selected_index == 0:
-      name = self._tr("selected_output")
+      name = self._tr(f"selected_{flow}")
 
       for device in catalog.get("devices", []):
         endpoint_id = device.get("id")
 
         if (
-          device.get("flow") == "output"
+          device.get("flow") == flow
           and endpoint_id
           and endpoint_id.casefold() == selected_id.casefold()
         ):
@@ -440,8 +465,7 @@ class TrayPanel(QWidget):
       audio_layout,
       None,
       [
-        self._tr("arctis_microphone"),
-        self._tr("external_microphone"),
+        self._tr("select_input"),
       ],
     )
 

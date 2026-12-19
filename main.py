@@ -84,10 +84,7 @@ def run_application(args, qt_args):
   settings = load_settings()
   audio_catalog = {}
 
-  controller.panel.update_output_devices(
-    audio_catalog,
-    settings.restore_output,
-  )
+  controller.panel.update_audio_devices(audio_catalog, settings)
 
   pending_events = queue.Queue()
 
@@ -110,15 +107,8 @@ def run_application(args, qt_args):
 
   audio_controller.add_listener(on_audio_event)
 
-  def on_restore_output_changed(index):
+  def apply_settings(updated_settings):
     nonlocal settings
-
-    endpoint_id = controller.panel.output_combo.itemData(index)
-
-    updated_settings = replace(
-      settings,
-      restore_output=endpoint_id,
-    )
 
     if updated_settings == settings:
       return
@@ -127,20 +117,41 @@ def run_application(args, qt_args):
       save_settings(updated_settings)
     except OSError:
       logger.exception("Failed to save settings.")
-
-      controller.panel.update_output_devices(
-        audio_catalog,
-        settings.restore_output,
-      )
-
+      controller.panel.update_audio_devices(audio_catalog, settings)
       controller.panel.show_settings_save_error()
       return
 
     settings = updated_settings
     audio_controller.update_settings(settings)
 
+  def on_restore_output_changed(index):
+    apply_settings(replace(
+      settings,
+      restore_output=controller.panel.output_combo.itemData(index),
+    ))
+
+  def on_input_device_changed(index):
+    apply_settings(replace(
+      settings,
+      input_device=controller.panel.input_combo.itemData(index),
+    ))
+
+  def on_auto_input_changed(checked):
+    apply_settings(replace(
+      settings,
+      auto_input=checked,
+    ))
+
   controller.panel.output_combo.activated.connect(
     on_restore_output_changed
+  )
+
+  controller.panel.input_combo.activated.connect(
+    on_input_device_changed
+  )
+
+  controller.panel.auto_input.clicked.connect(
+    on_auto_input_changed
   )
 
   try:
@@ -180,9 +191,9 @@ def run_application(args, qt_args):
       )
 
     if catalog_changed:
-      controller.panel.update_output_devices(
+      controller.panel.update_audio_devices(
         audio_catalog,
-        settings.restore_output,
+        settings,
       )
 
   update_timer = QTimer(app)

@@ -1145,7 +1145,7 @@ class TestAutomaticDeviceSwitching:
     controller._process_device_event(event)
 
     assert discovery.set_default_device_calls == []
-    assert controller._original_output_devices is None
+    assert controller._original_devices["output"] is None
 
   def test_ignores_own_default_device_change_notification(self):
     controller = create_controller(
@@ -1287,7 +1287,7 @@ class TestAutomaticDeviceSwitching:
       },
     ]
 
-    assert controller._original_output_devices is None
+    assert controller._original_devices["output"] is None
 
   def test_does_not_restore_original_output_devices_after_manual_change(self):
     discovery = FakeAudioDiscovery()
@@ -1338,7 +1338,7 @@ class TestAutomaticDeviceSwitching:
     )
 
     assert len(discovery.set_default_device_calls) == 1
-    assert controller._original_output_devices is None
+    assert controller._original_devices["output"] is None
 
   def test_restores_original_output_devices_when_dongle_disconnects(self):
     discovery = FakeAudioDiscovery()
@@ -1404,7 +1404,7 @@ class TestAutomaticDeviceSwitching:
       },
     ]
 
-    assert controller._original_output_devices is None
+    assert controller._original_devices["output"] is None
 
   def test_does_not_restore_original_devices_after_external_output_change(self):
     discovery = FakeAudioDiscovery()
@@ -1464,7 +1464,7 @@ class TestAutomaticDeviceSwitching:
     )
 
     assert len(discovery.set_default_device_calls) == 1
-    assert controller._original_output_devices is None
+    assert controller._original_devices["output"] is None
 
   def test_restores_original_output_devices_when_app_starts_with_headset_on(self):
     discovery = FakeAudioDiscovery()
@@ -1531,7 +1531,7 @@ class TestAutomaticDeviceSwitching:
       },
     ]
 
-    assert controller._original_output_devices is None
+    assert controller._original_devices["output"] is None
 
   def test_cleans_pending_changes_when_output_switch_fails(self):
     discovery = FakeAudioDiscovery()
@@ -1547,7 +1547,7 @@ class TestAutomaticDeviceSwitching:
       lambda controller, event, **payload: events.append((event, payload))
     )
 
-    controller._switch_output({
+    controller._switch_devices("output", {
       "console": "arctis-output",
       "multimedia": "arctis-output",
       "communications": "arctis-output",
@@ -1636,7 +1636,7 @@ class TestAutomaticDeviceSwitching:
       },
     ]
 
-    assert controller._original_output_devices is None
+    assert controller._original_devices["output"] is None
 
   def test_catalog_refresh_preserves_manual_output_override(self):
     discovery = FakeAudioDiscovery()
@@ -1869,7 +1869,7 @@ class TestConfiguredOutputRestoration:
         "devices": expected_devices,
       }
 
-    assert controller._original_output_devices is None
+    assert controller._original_devices["output"] is None
 
   def test_does_not_restore_without_previous_switch(self):
     discovery = FakeAudioDiscovery()
@@ -1891,7 +1891,7 @@ class TestConfiguredOutputRestoration:
       ],
     }
 
-    controller._restore_output_devices()
+    controller._restore_audio_devices()
 
     assert discovery.set_default_device_calls == []
 
@@ -1920,3 +1920,221 @@ class TestSettings:
 
     assert controller._settings == settings
     assert controller.stop() is True
+
+class TestAutomaticInputSwitching:
+  def make_session(
+    self,
+    enabled=True,
+    listed=True,
+    available=True,
+    selected="configured-mic",
+  ):
+    discovery = FakeAudioDiscovery()
+
+    original_output = {
+      "console": "speakers",
+      "multimedia": "speakers",
+      "communications": "speakers",
+    }
+
+    original_input = {
+      "console": "previous-console",
+      "multimedia": "previous-multimedia",
+      "communications": "previous-communications",
+    }
+
+    discovery.default_devices["output"] = original_output.copy()
+    discovery.default_devices["input"] = original_input.copy()
+
+    if available:
+      discovery.available_endpoints.add("configured-mic")
+
+    controller = create_controller(
+      discovery,
+      settings=AppSettings(
+        auto_input=enabled,
+        input_device=selected,
+      ),
+    )
+
+    controller._process_refresh_finished({
+      "status": "ready",
+      "catalog": {
+        "devices": [],
+        "outputs": [],
+        "inputs": [
+          {
+            "id": "configured-mic",
+            "available": True,
+          },
+        ] if listed else [],
+      },
+    })
+
+    controller._set_state(
+      arctis_endpoints=audio_controller.ArctisAudioEndpoints(
+        output_id="arctis-output",
+      )
+    )
+
+    return controller, discovery, original_output, original_input
+
+  def power(self, controller, status):
+    controller._process_device_event(
+      SimpleNamespace(
+        event_type="headset_power_changed",
+        state=SimpleNamespace(
+          headset_on=status,
+          pnp_device=None,
+        ),
+      )
+    )
+
+  @pytest.mark.parametrize(
+    ("enabled", "listed", "available", "fails", "selected", "expected"),
+    [
+      (True, True, True, False, "configured-mic", True),
+      (False, True, True, False, "configured-mic", False),
+      (True, False, True, False, "configured-mic", False),
+      (True, True, False, False, "configured-mic", False),
+      (True, True, True, True, "configured-mic", False),
+      (True, True, True, False, None, False),
+    ],
+  )
+  def test_automatic_input_activation(
+    self,
+    enabled,
+    listed,
+    available,
+    fails,
+    selected,
+    expected,
+  ):
+    controller, discovery, _, _ = self.make_session(
+      enabled,
+      listed,
+      available,
+      selected,
+    )
+
+    if fails:
+      discovery.set_default_device_errors["output"] = OSError(
+        "Output switch failed"
+      )
+
+    self.power(controller, "on")
+
+    expected_calls = [
+      {
+        "flow": "output",
+        "devices": {
+          "console": "arctis-output",
+          "multimedia": "arctis-output",
+          "communications": "arctis-output",
+        },
+      },
+    ]
+
+    if expected:
+      expected_calls.append({
+        "flow": "input",
+        "devices": {
+          "console": "configured-mic",
+          "multimedia": "configured-mic",
+          "communications": "configured-mic",
+        },
+      })
+
+    assert discovery.set_default_device_calls == expected_calls
+    assert (controller._original_devices["input"] is not None) is expected
+
+  @pytest.mark.parametrize(
+    "trigger",
+    ["off", "disconnect", "stop"],
+  )
+  def test_restores_previous_input(self, monkeypatch, trigger):
+    controller, discovery, output, input_devices = self.make_session()
+
+    if trigger == "stop":
+      monkeypatch.setattr(
+        audio_controller.threading,
+        "Thread",
+        FakeThread,
+      )
+      controller.start()
+
+    self.power(controller, "on")
+
+    if trigger == "off":
+      self.power(controller, "off")
+    elif trigger == "disconnect":
+      controller._process_device_event(
+        SimpleNamespace(
+          event_type="dongle_connection_changed",
+          state=SimpleNamespace(
+            dongle_connected=False,
+            headset_on=None,
+            pnp_device=None,
+          ),
+        )
+      )
+    else:
+      assert controller.stop() is True
+
+    assert discovery.set_default_device_calls[-2:] == [
+      {"flow": "output", "devices": output},
+      {"flow": "input", "devices": input_devices},
+    ]
+
+    assert controller._original_devices == {
+      "output": None,
+      "input": None,
+    }
+
+  @pytest.mark.parametrize("flow", ["output", "input"])
+  def test_manual_overrides_are_independent(self, flow):
+    controller, discovery, output, input_devices = self.make_session()
+
+    self.power(controller, "on")
+
+    controller._process_default_device_changed({
+      "flow": flow,
+      "role": "console",
+      "endpoint_id": "manual-device",
+    })
+
+    self.power(controller, "off")
+
+    expected = (
+      {"flow": "input", "devices": input_devices}
+      if flow == "output"
+      else {"flow": "output", "devices": output}
+    )
+
+    assert len(discovery.set_default_device_calls) == 3
+    assert discovery.set_default_device_calls[-1] == expected
+
+  def test_restores_input_even_if_automatic_input_is_disabled(self):
+    controller, discovery, _, input_devices = self.make_session()
+
+    self.power(controller, "on")
+
+    controller._process_default_device_changed({
+      "flow": "input",
+      "role": "console",
+      "endpoint_id": "configured-mic",
+    })
+
+    assert controller.state.manual_input_override is False
+
+    controller._process_event(
+      "settings_changed",
+      {"settings": AppSettings()},
+    )
+
+    self.power(controller, "off")
+
+    assert discovery.set_default_device_calls[-1] == {
+      "flow": "input",
+      "devices": input_devices,
+    }
