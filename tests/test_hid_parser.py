@@ -355,6 +355,25 @@ class TestIF4ActionParsing:
       bytes([0x00, 0x08, 0x00, 0x00])
     ) == {}
 
+  def test_action_name_comes_from_definition(self):
+    interface = InterfaceConfig(
+      interface_id=4,
+      mode="passive",
+      config=MappingProxyType({}),
+      definitions=MappingProxyType({
+        "different_name": MappingProxyType({
+          "report": (0x00, 0x02, 0x00, 0x00),
+          "action": "button_single",
+        }),
+      }),
+    )
+
+    parser = HIDParser(interface)
+
+    assert parser.parse(bytes([0x00, 0x02, 0x00, 0x00])) == {
+      "actions": ["button_single"],
+    }
+
   # END TestIF4ActionParsing
 
 
@@ -462,11 +481,11 @@ class TestAmbiguousActions:
         "button": MappingProxyType({
           "first": MappingProxyType({
             "report": (0x00, 0x02, 0x00, 0x00),
-            "action": "single",
+            "action": "button_single",
           }),
           "second": MappingProxyType({
             "report": (0x00, 0x02, 0x00, 0x00),
-            "action": "double",
+            "action": "button_double",
           }),
         }),
       }),
@@ -481,8 +500,8 @@ class TestAmbiguousActions:
 
     assert result == {}
     assert "Ambiguous actions" in caplog.text
-    assert "button_first" in caplog.text
-    assert "button_second" in caplog.text
+    assert "button_single" in caplog.text
+    assert "button_double" in caplog.text
 
   # END TestAmbiguousActions
 

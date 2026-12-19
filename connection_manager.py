@@ -53,7 +53,6 @@ class PnPRuntime:
   status: str = "waiting"
   worker: PnPWorker | None = None
   session_id: int = 0
-  hid_path: bytes | None = None
   worker_closing: bool = False
   resolved: bool = False
   next_retry_at: float | None = None
@@ -104,6 +103,7 @@ class CM_NOTIFY_DEVICE_INTERFACE(ctypes.Structure):
 class CM_NOTIFY_EVENT_DATA_INTERFACE(ctypes.Structure):
   _fields_ = [
     ("FilterType", wintypes.DWORD),
+    ("Reserved", wintypes.DWORD),
     ("ClassGuid", GUID),
     ("SymbolicLink", wintypes.WCHAR * 1),
   ]
@@ -329,12 +329,9 @@ class HidDeviceNotifications:
 
 
 class ConnectionManager:
-  RETRY_INTERVAL = 2.0
-  FAST_POLLING_INTERVAL = 0.5
-  FAST_POLLING_DURATION = 30.0
-
   def __init__(self, config, message_queue):
     self._config = config
+    self._reconnect_interval = config.hid.reconnect_interval
     self._device_message_queue = message_queue
 
     self._events = queue.Queue()
@@ -433,7 +430,7 @@ class ConnectionManager:
         logger.exception("Initial device discovery failed.")
         discovery = None
 
-        retry_at = time.monotonic() + self.RETRY_INTERVAL
+        retry_at = time.monotonic() + self._reconnect_interval
 
         for runtime in self._interfaces.values():
           runtime.next_retry_at = retry_at
@@ -459,7 +456,7 @@ class ConnectionManager:
         )
 
         if discovery.dongle_connected and retry_interfaces:
-          retry_at = time.monotonic() + self.RETRY_INTERVAL
+          retry_at = time.monotonic() + self._reconnect_interval
 
           for interface_id in retry_interfaces:
             runtime = self._interfaces[interface_id]
@@ -728,6 +725,7 @@ class ConnectionManager:
         interface_config=self._config.interfaces[interface_id],
         device_path=device_path,
         message_queue=self._events,
+        read_timeout_ms=self._config.hid.read_timeout_ms,
       )
 
       runtime.worker = worker
@@ -737,7 +735,7 @@ class ConnectionManager:
     except Exception:
       runtime.worker = None
       runtime.status = "unavailable"
-      runtime.next_retry_at = time.monotonic() + self.RETRY_INTERVAL
+      runtime.next_retry_at = time.monotonic() + self._reconnect_interval
       raise
 
     logger.debug(
@@ -764,7 +762,7 @@ class ConnectionManager:
 
       self._pnp.status = "unavailable"
       self._pnp.next_retry_at = (
-        time.monotonic() + self.RETRY_INTERVAL
+        time.monotonic() + self._reconnect_interval
       )
       return
 
@@ -774,7 +772,6 @@ class ConnectionManager:
 
     self._pnp_worker_id_counter += 1
     self._pnp.session_id += 1
-    self._pnp.hid_path = hid_path
     self._pnp.next_retry_at = None
     self._pnp.status = "resolving"
 
@@ -792,9 +789,8 @@ class ConnectionManager:
     except Exception:
       self._pnp.worker = None
       self._pnp.status = "unavailable"
-      self._pnp.hid_path = None
       self._pnp.next_retry_at = (
-        time.monotonic() + self.RETRY_INTERVAL
+        time.monotonic() + self._reconnect_interval
       )
       raise
 
@@ -810,7 +806,6 @@ class ConnectionManager:
     # Invalidate the current session immediately.
     runtime.session_id += 1
     runtime.resolved = False
-    runtime.hid_path = None
     runtime.next_retry_at = None
     runtime.status = "waiting"
 
@@ -850,13 +845,21 @@ class ConnectionManager:
       self._fast_polling_active = False
       return
 
+    polling = self._config.interfaces[3].config.get("polling", {})
+    interval = polling.get("transition_interval")
+    duration = polling.get("transition_timeout")
+
+    if interval is None or duration is None:
+      self._fast_polling_active = False
+      return
+
     if should_fast_poll == self._fast_polling_active:
       return
 
     if should_fast_poll:
       runtime.worker.start_fast_polling(
-        interval=self.FAST_POLLING_INTERVAL,
-        duration=self.FAST_POLLING_DURATION,
+        interval=interval,
+        duration=duration,
       )
     else:
       runtime.worker.stop_fast_polling()
@@ -934,7 +937,7 @@ class ConnectionManager:
         "Failed to discover devices while handling notification."
       )
 
-      retry_at = time.monotonic() + self.RETRY_INTERVAL
+      retry_at = time.monotonic() + self._reconnect_interval
 
       for runtime in self._interfaces.values():
         runtime.next_retry_at = retry_at
@@ -1004,7 +1007,7 @@ class ConnectionManager:
         else:
           runtime.status = "unavailable"
           runtime.next_retry_at = (
-            time.monotonic() + self.RETRY_INTERVAL
+            time.monotonic() + self._reconnect_interval
           )
 
         continue
@@ -1040,39 +1043,6 @@ class ConnectionManager:
 
     self._publish_device_status()
     self._publish_state()
-
-  def _queue_device_payload(
-    self,
-    interface_id: int,
-    payload: dict,
-  ) -> None:
-    if interface_id != 3 or not self._headset_usb_connected:
-      self._device_message_queue.put(payload)
-      return
-
-    status = payload.get("status")
-
-    if not isinstance(status, dict):
-      self._device_message_queue.put(payload)
-      return
-
-    filtered_status = dict(status)
-    filtered_status.pop("mixdial_game", None)
-    filtered_status.pop("mixdial_chat", None)
-
-    if filtered_status == status:
-      self._device_message_queue.put(payload)
-      return
-
-    filtered_payload = dict(payload)
-
-    if filtered_status:
-      filtered_payload["status"] = filtered_status
-    else:
-      filtered_payload.pop("status", None)
-
-    if filtered_payload:
-      self._device_message_queue.put(filtered_payload)
 
   def _handle_worker_message(self, message: WorkerMessage):
     runtime = self._interfaces.get(message.interface_id)
@@ -1173,7 +1143,7 @@ class ConnectionManager:
       runtime.worker_closing = False
       runtime.status = "waiting"
       runtime.next_retry_at = (
-        time.monotonic() + self.RETRY_INTERVAL
+        time.monotonic() + self._reconnect_interval
       )
 
       self._publish_state()
@@ -1266,7 +1236,7 @@ class ConnectionManager:
       elif self._dongle_connected:
         runtime.status = "unavailable"
         runtime.next_retry_at = (
-          time.monotonic() + self.RETRY_INTERVAL
+          time.monotonic() + self._reconnect_interval
         )
       else:
         runtime.status = "waiting"
@@ -1316,7 +1286,7 @@ class ConnectionManager:
         "Failed to discover devices while processing retries."
       )
 
-      retry_at = time.monotonic() + self.RETRY_INTERVAL
+      retry_at = time.monotonic() + self._reconnect_interval
 
       for interface_id in due_interfaces:
         runtime = self._interfaces[interface_id]
@@ -1324,7 +1294,7 @@ class ConnectionManager:
 
       if pnp_retry_due:
         self._pnp.next_retry_at = (
-          time.monotonic() + self.RETRY_INTERVAL
+          time.monotonic() + self._reconnect_interval
         )
 
       return
@@ -1388,7 +1358,7 @@ class ConnectionManager:
         runtime.path = None
         runtime.status = "unavailable"
         runtime.next_retry_at = (
-          time.monotonic() + self.RETRY_INTERVAL
+          time.monotonic() + self._reconnect_interval
         )
         continue
 
@@ -1406,7 +1376,7 @@ class ConnectionManager:
 
         runtime.status = "waiting"
         runtime.next_retry_at = (
-          time.monotonic() + self.RETRY_INTERVAL
+          time.monotonic() + self._reconnect_interval
         )
 
     self._publish_device_status()

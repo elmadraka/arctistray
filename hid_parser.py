@@ -136,9 +136,9 @@ class HIDParser:
 
       if "action" in node:
         target_rule.actions.append(
-          ActionRule(name="_".join(path))
+          ActionRule(name=node["action"])
         )
-
+        
       for child_name, child_node in node.items():
         if child_name in {
           "prefix",

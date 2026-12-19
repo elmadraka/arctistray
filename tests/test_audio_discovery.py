@@ -1,12 +1,11 @@
 import importlib.util
-import pathlib
 import sys
 import threading
 import time
 import types
 import unittest
 from enum import IntEnum
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -20,7 +19,6 @@ comtypes = types.ModuleType("comtypes")
 comtypes.CoInitialize = Mock()
 comtypes.CoUninitialize = Mock()
 comtypes.COMError = type("COMError", (Exception,), {})
-sys.modules["comtypes"] = comtypes
 
 pycaw = types.ModuleType("pycaw")
 callbacks = types.ModuleType("pycaw.callbacks")
@@ -60,13 +58,8 @@ callbacks.MMNotificationClient = MMNotificationClient
 constants.EDataFlow = EDataFlow
 constants.ERole = ERole
 pycaw_core.AudioUtilities = AudioUtilities
-sys.modules["pycaw"] = pycaw
-sys.modules["pycaw.callbacks"] = callbacks
-sys.modules["pycaw.constants"] = constants
-sys.modules["pycaw.pycaw"] = pycaw_core
-
 spec = importlib.util.spec_from_file_location(
-  "audio_discovery",
+  "_audio_discovery_test",
   MODULE_PATH,
 )
 
@@ -74,8 +67,17 @@ if spec is None or spec.loader is None:
   raise ImportError(f"Cannot load AudioDiscovery from {MODULE_PATH}")
 
 audio_discovery = importlib.util.module_from_spec(spec)
-sys.modules[spec.name] = audio_discovery
-spec.loader.exec_module(audio_discovery)
+
+with patch.dict(sys.modules, {
+  "comtypes": comtypes,
+  "pycaw": pycaw,
+  "pycaw.callbacks": callbacks,
+  "pycaw.constants": constants,
+  "pycaw.pycaw": pycaw_core,
+  spec.name: audio_discovery,
+}):
+  spec.loader.exec_module(audio_discovery)
+
 AudioDiscovery = audio_discovery.AudioDiscovery
 
 class FakeEndpoint:
@@ -714,7 +716,7 @@ class AudioDiscoveryTests(unittest.TestCase):
     self.assertTrue(
       self.discovery._event_requires_refresh(
         "endpoint_state_changed",
-        {"endpoint_id": "endpoint-1", "state": 1},
+        {"endpoint_id": "endpoint-1", "state": "Active", "state_id": 1},
       )
     )
 
@@ -770,6 +772,37 @@ class AudioDiscoveryTests(unittest.TestCase):
       )
     )
     self.discovery.discover.assert_not_called()
+
+  def test_native_state_change_from_active_refreshes_catalog(self):
+    observer = audio_discovery._AudioNotificationClient(
+      self.discovery
+    )
+
+    for state, state_id in (
+      ("Disabled", 2),
+      ("NotPresent", 4),
+      ("Unplugged", 8),
+    ):
+      with self.subTest(state=state):
+        self.discovery._devices = [
+          {
+            "id": "endpoint-1",
+            "available": True,
+          }
+        ]
+
+        self.discovery.discover = Mock(return_value=[])
+
+        observer.on_device_state_changed(
+          "endpoint-1",
+          state,
+          state_id,
+        )
+
+        event, payload = self.discovery._event_queue.get_nowait()
+        self.discovery._process_native_event(event, payload)
+
+        self.discovery.discover.assert_called_once()
 
 if __name__ == "__main__":
   unittest.main(verbosity=2)

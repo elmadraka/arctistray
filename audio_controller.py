@@ -86,10 +86,7 @@ class AudioController:
   def state(self):
     with self._state_lock:
       return self._state
-
-  def get_status(self):
-    return self.state
-
+  
   def add_listener(self, callback):
     if not callable(callback):
       raise TypeError("callback must be callable")
@@ -239,8 +236,6 @@ class AudioController:
 
       self._unregister_discovery_listeners()
 
-    self._restore_original_output_devices()
-
     discovery_stopped = self._discovery.stop(timeout)
 
     self._event_queue.put(_STOP_SENTINEL)
@@ -252,6 +247,9 @@ class AudioController:
 
     worker_stopped = not worker.is_alive()
 
+    if worker_stopped:
+      self._restore_original_output_devices()
+
     if discovery_stopped and worker_stopped:
       self._set_state(status="stopped")
       return True
@@ -262,18 +260,24 @@ class AudioController:
     )
     return False
 
-  def _process_initial_device_state(self):
-    """Process the current ArctisDevice state."""
-    device_state = self._arctis_device.state
+  def _activate_arctis_output(self, headset_on):
+    """Select the Arctis output when automatic switching is possible."""
+    output_id = self.state.arctis_endpoints.output_id
 
-    if device_state.headset_on == "on":
-      self._set_state(manual_output_override=False)
-      self._save_original_output_devices()
-      self._switch_output({
-        "console": self.state.arctis_endpoints.output_id,
-        "multimedia": self.state.arctis_endpoints.output_id,
-        "communications": self.state.arctis_endpoints.output_id,
-      })
+    if (
+      headset_on != "on"
+      or self.state.manual_output_override
+      or "output" not in self._default_devices_loaded
+      or not output_id
+    ):
+      return
+
+    self._save_original_output_devices()
+    self._switch_output({
+      "console": output_id,
+      "multimedia": output_id,
+      "communications": output_id,
+    })
 
   def _consume_events(self):
     while True:
@@ -311,22 +315,9 @@ class AudioController:
         self._catalog = catalog
 
         device_state = self._arctis_device.state
-        pnp_device = device_state.pnp_device
-
-        if pnp_device is None:
-          self._arctis_pnp_ids = {
-            "output": None,
-            "input": None,
-          }
-        else:
-          self._arctis_pnp_ids = {
-            "output": pnp_device.audio_render_instance_id,
-            "input": pnp_device.audio_capture_instance_id,
-          }
-
-        self._resolve_arctis_endpoints()
+        self._update_arctis_pnp_ids(device_state)
         self._load_default_devices()
-        self._process_initial_device_state()
+        self._activate_arctis_output(device_state.headset_on)
 
         self._emit(
           "audio_devices_changed",
@@ -463,10 +454,9 @@ class AudioController:
 
     self._emit("error", error=str(error))
 
-  def _update_arctis_pnp_ids(self, event):
+  def _update_arctis_pnp_ids(self, device_state):
     """Update cached Arctis PnP instance IDs from a device snapshot."""
-    state = getattr(event, "state", None)
-    pnp_device = getattr(state, "pnp_device", None)
+    pnp_device = device_state.pnp_device
 
     if pnp_device is None:
       self._arctis_pnp_ids = {
@@ -480,7 +470,6 @@ class AudioController:
       }
 
     self._resolve_arctis_endpoints()
-
 
   def _resolve_arctis_endpoints(self):
     """Resolve Arctis PnP IDs to available Windows audio endpoints."""
@@ -566,19 +555,8 @@ class AudioController:
     """Process an ArctisDevice event."""
     if event.event_type == "headset_power_changed":
       if event.state.headset_on == "on":
-        if (
-          "output" not in self._default_devices_loaded
-          or not self.state.arctis_endpoints.output_id
-        ):
-          return
-
         self._set_state(manual_output_override=False)
-        self._save_original_output_devices()
-        self._switch_output({
-          "console": self.state.arctis_endpoints.output_id,
-          "multimedia": self.state.arctis_endpoints.output_id,
-          "communications": self.state.arctis_endpoints.output_id,
-        })
+        self._activate_arctis_output(event.state.headset_on)
 
       elif event.state.headset_on == "off":
         self._restore_original_output_devices()
@@ -599,4 +577,10 @@ class AudioController:
     ):
       self._restore_original_output_devices()
 
-    self._update_arctis_pnp_ids(event)
+    previous_output_id = self.state.arctis_endpoints.output_id
+    self._update_arctis_pnp_ids(event.state)
+
+    if self.state.arctis_endpoints.output_id != previous_output_id:
+      self._activate_arctis_output(
+        getattr(event.state, "headset_on", None)
+      )

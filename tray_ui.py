@@ -6,9 +6,7 @@ import sys
 from PySide6.QtCore import (
   Qt,
   QRectF,
-  QPoint,
   QTimer,
-  QEvent,
   Signal,
   QLocale,
 )
@@ -28,6 +26,7 @@ from PySide6.QtWidgets import (
   QFrame,
   QHBoxLayout,
   QLabel,
+  QMessageBox,
   QSlider,
   QSystemTrayIcon,
   QVBoxLayout,
@@ -63,6 +62,8 @@ TRANSLATIONS = {
     "exit": "Salir",
     "pin": "Fijar ventana",
     "unpin": "Desfijar ventana",
+    "already_running": "ArctisTray ya está funcionando.",
+    "started": "ArctisTray se ha iniciado.",
   },
   "en": {
     "unknown": "Unknown",
@@ -85,6 +86,8 @@ TRANSLATIONS = {
     "exit": "Exit",
     "pin": "Pin window",
     "unpin": "Unpin window",
+    "already_running": "ArctisTray is already running.",
+    "started": "ArctisTray has started.",
   },
 }
 
@@ -96,6 +99,14 @@ def _get_language():
     else "en"
   )
 
+def show_already_running():
+  message = QMessageBox()
+  message.setWindowTitle("ArctisTray")
+  message.setText(TRANSLATIONS[_get_language()]["already_running"])
+  message.setIcon(QMessageBox.Icon.Information)
+  message.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
+  QTimer.singleShot(3000, message.accept)
+  message.exec()
 
 class MixDialSlider(QSlider):
   def paintEvent(self, event):
@@ -168,7 +179,6 @@ class TrayPanel(QWidget):
     self.debug = debug
     self.language = _get_language()
     self.translations = TRANSLATIONS[self.language]
-    self._pinned = debug
 
     self.setWindowTitle("ArctisTray")
     self.setMinimumWidth(400)
@@ -246,7 +256,6 @@ class TrayPanel(QWidget):
     self.resized.emit()
 
   def _set_pinned(self, pinned: bool):
-    self._pinned = pinned
     self.pin_button.setToolTip(
       self._tr("unpin") if pinned else self._tr("pin")
     )
@@ -626,7 +635,7 @@ class TrayPanel(QWidget):
     return container, combo
 
 class TrayController:
-  def __init__(self, app: QApplication, debug=False):
+  def __init__(self, app: QApplication, debug=False, show_panel=True):
     self.app = app
     self.panel = TrayPanel(debug=debug)
     self.panel.resized.connect(self._on_panel_resized)
@@ -640,7 +649,9 @@ class TrayController:
     )
 
     self.tray.show()
-    self._show_panel()
+
+    if show_panel:
+      self._show_panel()
 
     if hasattr(app, "paletteChanged"):
       app.paletteChanged.connect(self._update_icon)
@@ -648,6 +659,14 @@ class TrayController:
   def _on_panel_resized(self):
     if self.panel.isVisible():
       self._position_panel()
+
+  def show_started_notification(self):
+    self.tray.showMessage(
+      "ArctisTray",
+      TRANSLATIONS[self.panel.language]["started"],
+      QSystemTrayIcon.MessageIcon.Information,
+      3000,
+    )
 
   def _create_icon(self) -> QIcon:
     pixmap = QPixmap(64, 64)

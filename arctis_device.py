@@ -81,6 +81,10 @@ class ArctisDevice:
   def state(self) -> DeviceState:
     return self._state
 
+  @property
+  def name(self) -> str:
+    return self._config.name
+
   def stop(self) -> None:
     with self._stop_lock:
       if self._stopped:
@@ -170,12 +174,6 @@ class ArctisDevice:
   ) -> None:
     status = message.get("status", {})
     actions = message.get("actions", [])
-
-    if not hasattr(self, "_pending_mixdial"):
-      self._pending_mixdial = {}
-
-    if not hasattr(self, "_mixdial_debounce"):
-      self._mixdial_debounce = 0.1
 
     if not isinstance(status, Mapping):
       logger.warning("Ignoring invalid device status payload")
@@ -335,8 +333,6 @@ class ArctisDevice:
         mixdial_chat=None,
         pnp_device=None,
       )
-
-    if dongle_disconnected:
       self._pending_mixdial.clear()
     else:
       now = time.monotonic()

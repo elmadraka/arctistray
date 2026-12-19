@@ -228,5 +228,19 @@ class TestProfileValidation:
     with pytest.raises(ValueError, match="product_ids is not supported"):
       validate(profile_data)
 
+  @pytest.mark.parametrize(
+    "missing_key",
+    ["transition_interval", "transition_timeout"],
+  )
+  def test_transition_parameters_must_be_provided_together(
+    self,
+    profile_data,
+    missing_key,
+  ):
+    polling = profile_data["device"]["interfaces"][3]["config"]["polling"]
+    del polling[missing_key]
+
+    with pytest.raises(ValueError, match="must be provided together"):
+      validate(profile_data)
 
 # END TestProfileValidation

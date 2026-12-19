@@ -12,8 +12,6 @@ device:
   hid:
     read_timeout_ms: 50
     reconnect_interval: 2
-    retry_interval_ms: 250
-    retry_window: 3
 
   interfaces:
     3:
@@ -23,7 +21,7 @@ device:
         usage_page: 0xffc0
         usage: 0x0001
         report_size: 64
-        endpoint_in: 0x84
+        #endpoint_in: 0x84
 
         polling:
           refresh_interval: 300
@@ -94,20 +92,20 @@ device:
         usage_page: 0x000c
         usage: 0x0001
         report_size: 4
-        endpoint_in: 0x85
+        #endpoint_in: 0x85
 
       button:
         single:
           report: [0x00, 0x02, 0x00, 0x00]
-          action: single
+          action: button_single
 
         double:
           report: [0x00, 0x04, 0x00, 0x00]
-          action: double
+          action: button_double
 
         triple:
           report: [0x00, 0x01, 0x00, 0x00]
-          action: triple
+          action: button_triple
 
         release_report: [0x00, 0x00, 0x00, 0x00]
 
@@ -118,7 +116,7 @@ device:
         usage_page: 0xff00
         usage: 0x0001
         report_size: 64
-        endpoint_in: 0x86
+        #endpoint_in: 0x86
 
       mixdial:
         prefix: [0x45]

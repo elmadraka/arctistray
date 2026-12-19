@@ -145,6 +145,7 @@ class AudioDiscovery:
 
   _ENDPOINT_STATE_REFRESH_STATES = {
     1,  # DEVICE_STATE_ACTIVE
+    2,  # DEVICE_STATE_DISABLED
     4,  # DEVICE_STATE_NOTPRESENT
     8,  # DEVICE_STATE_UNPLUGGED
   }
@@ -157,7 +158,7 @@ class AudioDiscovery:
       return False
 
     try:
-      new_state = int(payload.get("state"))
+      new_state = int(payload.get("state_id"))
     except (TypeError, ValueError):
       return False
 
@@ -333,7 +334,6 @@ class AudioDiscovery:
   
   def _refresh(self):
     """Refresh the cached catalog once, coordinating concurrent callers."""
-    started_at = time.perf_counter()
 
     with self._condition:
       if self._refreshing:
@@ -347,7 +347,6 @@ class AudioDiscovery:
       self._refresh_pending = False
       self._status = "processing"
       self._last_error = None
-      old_devices = [device.copy() for device in self._devices]
 
     self._emit("refresh_started", {})
     new_devices = None

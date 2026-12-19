@@ -5,7 +5,7 @@ import pytest
 
 import hid_worker
 from device_profile import load_device_profile
-
+from unittest.mock import Mock, call
 
 @pytest.fixture
 def config():
@@ -19,6 +19,7 @@ def worker(config):
     interface_config=config.interfaces[3],
     device_path=b"interface-3",
     message_queue=hid_worker.Queue(),
+    read_timeout_ms=config.hid.read_timeout_ms,
   )
 
 
@@ -223,6 +224,7 @@ class TestAdaptivePolling:
       interface_config=interface_config,
       device_path=b"passive-interface",
       message_queue=hid_worker.Queue(),
+      read_timeout_ms=config.hid.read_timeout_ms,
     )
 
     worker.start_fast_polling(
@@ -291,6 +293,7 @@ class TestPollingLifecycle:
       interface_config=config.interfaces[3],
       device_path=b"interface-3",
       message_queue=hid_worker.Queue(),
+      read_timeout_ms=config.hid.read_timeout_ms,
     )
 
     previous_worker.start_fast_polling(
@@ -305,6 +308,7 @@ class TestPollingLifecycle:
       interface_config=config.interfaces[3],
       device_path=b"interface-3",
       message_queue=hid_worker.Queue(),
+      read_timeout_ms=config.hid.read_timeout_ms,
     )
 
     assert new_worker._fast_polling_interval is None
@@ -312,3 +316,41 @@ class TestPollingLifecycle:
     assert new_worker._get_polling_interval() == 300
 
 # END TestPollingLifecycle
+
+class TestReadTimeout:
+  @pytest.mark.parametrize("interface_id", [3, 5])
+  def test_configured_read_timeout(self, config, interface_id):
+    worker = hid_worker.HIDWorker(
+      worker_id=1,
+      interface_config=config.interfaces[interface_id],
+      device_path=b"interface",
+      message_queue=hid_worker.Queue(),
+      read_timeout_ms=125,
+    )
+
+    transport = Mock()
+    transport.read.return_value = b"\x00"
+    worker._transport = transport
+    worker._initialize_parser()
+
+    worker._initialize_communication()
+
+    def read_and_stop(timeout):
+      worker.stop()
+      return b"\x00"
+
+    transport.read.side_effect = read_and_stop
+
+    if interface_id == 3:
+      worker._last_command_at = (
+        time.monotonic()
+        - config.interfaces[3].config["polling"]["refresh_interval"]
+      )
+      worker._run_polling()
+    else:
+      worker._run_passive()
+
+    assert transport.read.call_args_list == [
+      call(125),
+      call(125),
+    ]

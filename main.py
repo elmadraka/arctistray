@@ -8,7 +8,6 @@ from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 
 from arctis_device import ArctisDevice
 from audio_controller import AudioController
-from device_profile import load_device_profile
 from tray_ui import TrayController
 
 def main():
@@ -18,8 +17,24 @@ def main():
     action="store_true",
     help="Enable debug interface options",
   )
+  parser.add_argument(
+    "--startup",
+    action="store_true",
+    help="Start silently with Windows",
+  )
   args, qt_args = parser.parse_known_args()
 
+  with single_instance() as acquired:
+    if not acquired:
+      if not args.startup:
+        app = QApplication([sys.argv[0], *qt_args])
+        app.setApplicationName("ArctisTray")
+        show_already_running()
+      return 0
+
+    return run_application(args, qt_args)
+
+def run_application(args, qt_args):
   app = QApplication([sys.argv[0], *qt_args])
   app.setApplicationName("ArctisTray")
   app.setQuitOnLastWindowClosed(False)
@@ -28,11 +43,10 @@ def main():
     print("System tray is not available.")
     return 1
 
-  profile = load_device_profile("arctis_7_plus.yml")
-
   controller = TrayController(
     app,
     debug=args.debug,
+    show_panel=args.debug and not args.startup,
   )
 
   pending_events = queue.Queue()
@@ -55,7 +69,7 @@ def main():
     raise
 
   controller.panel.update_device_state(
-    profile.name,
+    device.name,
     device.state,
   )
 
@@ -71,7 +85,7 @@ def main():
 
     if changed:
       controller.panel.update_device_state(
-        profile.name,
+        device.name,
         device.state,
       )
 
@@ -102,6 +116,9 @@ def main():
     else None
   )
   interrupt_timer.start(200)
+
+  if not args.startup and not args.debug:
+    QTimer.singleShot(0, controller.show_started_notification)
 
   try:
     return app.exec()

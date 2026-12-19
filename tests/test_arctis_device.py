@@ -5,6 +5,8 @@ import arctis_device
 import connection_manager
 import hid_worker
 
+from dataclasses import replace
+
 class FakeThread:
   def __init__(self, target, **kwargs):
     self.target = target
@@ -102,6 +104,7 @@ class TestInitialization:
       "manager_started",
     ]
 
+    assert device.name == "SteelSeries Arctis 7+"
     assert device._connection_manager.started is True
     assert device._connection_manager.message_queue is (
       device._message_queue
@@ -1489,6 +1492,7 @@ class TestIntegration:
         interface_config,
         device_path,
         message_queue,
+        read_timeout_ms,
       ):
         self.worker_id = worker_id
         self.interface_config = interface_config
@@ -1667,6 +1671,7 @@ class TestIntegration:
         interface_config,
         device_path,
         message_queue,
+        read_timeout_ms,
       ):
         self.worker_id = worker_id
         self.interface_config = interface_config
@@ -1762,9 +1767,11 @@ class TestIntegration:
     class IntegrationConnectionManager(
       connection_manager.ConnectionManager
     ):
-      RETRY_INTERVAL = 10.0
-
       def __init__(self, config, message_queue):
+        config = replace(
+          config,
+          hid=replace(config.hid, reconnect_interval=10.0),
+        )
         super().__init__(config, message_queue)
         managers.append(self)
 

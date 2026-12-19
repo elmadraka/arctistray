@@ -13,9 +13,6 @@ from hid_parser import HIDParser
 
 logger = logging.getLogger(__name__)
 
-READ_TIMEOUT_MS = 50
-
-
 class WorkerMessageType(Enum):
   READY = auto()
   MESSAGE = auto()
@@ -38,6 +35,7 @@ class HIDWorker(Thread):
     interface_config,
     device_path: bytes,
     message_queue: Queue,
+    read_timeout_ms: int,
   ):
     super().__init__(
       name=f"HIDWorker-{interface_config.interface_id}-{worker_id}",
@@ -49,6 +47,7 @@ class HIDWorker(Thread):
     self.interface_id = interface_config.interface_id
     self.device_path = device_path
     self.message_queue = message_queue
+    self._read_timeout_ms = read_timeout_ms
     self._last_command_at = None
 
     self._stop_event = Event()
@@ -214,7 +213,7 @@ class HIDWorker(Thread):
       self._transport.write(request["payload"])
       self._last_command_at = time.monotonic()
 
-      report = self._transport.read(READ_TIMEOUT_MS)
+      report = self._transport.read(self._read_timeout_ms)
 
       if report is None:
         raise TimeoutError("Initial polling command received no response")
@@ -223,7 +222,7 @@ class HIDWorker(Thread):
 
       return result
 
-    report = self._transport.read(READ_TIMEOUT_MS)
+    report = self._transport.read(self._read_timeout_ms)
 
     if report is None:
       return None
@@ -251,7 +250,7 @@ class HIDWorker(Thread):
       self._transport.write(request["payload"])
       self._last_command_at = time.monotonic()
 
-      report = self._transport.read(READ_TIMEOUT_MS)
+      report = self._transport.read(self._read_timeout_ms)
 
       if report is None:
         raise TimeoutError("Polling command received no response")
@@ -260,7 +259,7 @@ class HIDWorker(Thread):
 
   def _run_passive(self):
     while not self._stop_event.is_set():
-      report = self._transport.read(READ_TIMEOUT_MS)
+      report = self._transport.read(self._read_timeout_ms)
 
       if report is not None:
         self._process_report(report)

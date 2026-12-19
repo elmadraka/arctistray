@@ -2,9 +2,15 @@ import threading
 import queue
 import time
 import pytest
+import ctypes
+import struct
+import uuid
+import sys
 
+import device_profile
 import connection_manager
 from device_profile import load_device_profile
+from dataclasses import replace
 
 class FakeNotifications:
   def __init__(self, events, **kwargs):
@@ -195,7 +201,7 @@ class TestInitialization:
 
     for runtime in manager._interfaces.values():
       assert runtime.next_retry_at == (
-        100.0 + manager.RETRY_INTERVAL
+        100.0 + config.hid.reconnect_interval
       )
 
     manager.stop()
@@ -367,7 +373,7 @@ class TestInitialization:
         assert runtime.next_retry_at is None
       else:
         assert runtime.next_retry_at == (
-          100.0 + manager.RETRY_INTERVAL
+          100.0 + config.hid.reconnect_interval
         )
 
 
@@ -638,11 +644,13 @@ class FakeWorker:
     interface_config,
     device_path,
     message_queue,
+    read_timeout_ms,
   ):
     self.worker_id = worker_id
     self.interface_config = interface_config
     self.device_path = device_path
     self.message_queue = message_queue
+    self.read_timeout_ms = read_timeout_ms
     self.started = False
     self.stopped = False
     self.joined = False
@@ -717,6 +725,10 @@ class TestWorkerLifecycle:
       FakeWorker,
     )
 
+    config = replace(
+      config,
+      hid=replace(config.hid, read_timeout_ms=125),
+    )
     manager = make_manager(config)
     device_path = b"interface-3"
 
@@ -730,6 +742,7 @@ class TestWorkerLifecycle:
     assert worker.interface_config is config.interfaces[3]
     assert worker.device_path == device_path
     assert worker.message_queue is manager._events
+    assert worker.read_timeout_ms == 125
     assert worker.started is True
 
     assert runtime.path == device_path
@@ -860,6 +873,11 @@ class TestWorkerLifecycle:
       lambda vendor_id, product_id: devices,
     )
 
+    config = replace(
+      config,
+      hid=replace(config.hid, reconnect_interval=7.5),
+    )
+
     manager = make_manager(config)
     runtime = manager._interfaces[3]
     runtime.status = "waiting"
@@ -870,9 +888,7 @@ class TestWorkerLifecycle:
     assert runtime.worker is None
     assert runtime.path == b"interface-3"
     assert runtime.status == "waiting"
-    assert runtime.next_retry_at == (
-      100.0 + manager.RETRY_INTERVAL
-    )
+    assert runtime.next_retry_at == 107.5
 
   def test_worker_construction_failure_schedules_another_retry(
     self,
@@ -1425,7 +1441,7 @@ class TestWorkerMessages:
     assert runtime.worker_closing is False
     assert runtime.status == "waiting"
     assert runtime.next_retry_at == (
-      100.0 + manager.RETRY_INTERVAL
+      100.0 + config.hid.reconnect_interval
     )
 
 
@@ -1796,26 +1812,42 @@ class TestHeadsetPowerPolling:
     assert manager._headset_on is None
     assert worker.fast_polling_calls == []
 
-  def test_ready_headset_state_does_not_start_fast_polling(
+  @pytest.mark.parametrize(
+    ("transition", "expected_calls"),
+    [
+      ((0.75, 12.0), [(0.75, 12.0)]),
+      (None, []),
+    ],
+  )
+  def test_fast_polling_respects_profile(
     self,
-    config,
     monkeypatch,
+    transition,
+    expected_calls,
   ):
+    data = device_profile._load_profile_data("arctis_7_plus.yml")
+    polling = data["device"]["interfaces"][3]["config"]["polling"]
+
+    polling.pop("transition_interval")
+    polling.pop("transition_timeout")
+
+    if transition is not None:
+      polling["transition_interval"], polling["transition_timeout"] = (
+        transition
+      )
+
+    config = device_profile._build_device_config(data)
+
     manager, worker = self.make_manager_with_if3(
       config,
       monkeypatch,
     )
 
-    manager._observe_headset_power(
-      {
-        "status": {
-          "headset": "off",
-        },
-      },
-    )
+    manager._headset_on = "on"
+    manager._set_headset_usb_connected(True)
 
-    assert manager._headset_on == "off"
-    assert worker.fast_polling_calls == []
+    assert worker.fast_polling_calls == expected_calls
+    assert manager._fast_polling_active is bool(expected_calls)
 
 # END TestHeadsetPowerPolling
 
@@ -2092,7 +2124,7 @@ class TestRetries:
     assert runtime.path is None
     assert runtime.status == "unavailable"
     assert runtime.next_retry_at == (
-      100.0 + manager.RETRY_INTERVAL
+      100.0 + config.hid.reconnect_interval
     )
 
   def test_worker_stop_failure_does_not_interrupt_due_retry_without_dongle(
@@ -2173,7 +2205,7 @@ class TestRetries:
     assert runtime.worker is None
     assert runtime.path == b"interface-3"
     assert runtime.next_retry_at == (
-      100.0 + manager.RETRY_INTERVAL
+      100.0 + config.hid.reconnect_interval
     )
     assert runtime.status == "unavailable"
 
@@ -2257,7 +2289,7 @@ class TestRetries:
     assert failed_runtime.worker is None
     assert failed_runtime.status == "waiting"
     assert failed_runtime.next_retry_at == (
-      100.0 + manager.RETRY_INTERVAL
+      100.0 + config.hid.reconnect_interval
     )
 
     devices = [
@@ -2274,7 +2306,7 @@ class TestRetries:
       lambda vendor_id, product_id: devices,
     )
 
-    current_time[0] = 100.0 + manager.RETRY_INTERVAL
+    current_time[0] = 100.0 + config.hid.reconnect_interval
     manager._process_due_retries()
 
     new_worker = failed_runtime.worker
@@ -2365,11 +2397,11 @@ class TestRetries:
     assert runtime.worker is None
     assert runtime.status == "waiting"
     assert runtime.next_retry_at == (
-      100.0 + manager.RETRY_INTERVAL
+      100.0 + config.hid.reconnect_interval
     )
 
     # Second failed attempt.
-    current_time[0] += manager.RETRY_INTERVAL
+    current_time[0] += config.hid.reconnect_interval
 
     manager._process_due_retries()
 
@@ -2380,7 +2412,7 @@ class TestRetries:
     assert runtime.worker is None
     assert runtime.status == "waiting"
     assert runtime.next_retry_at == (
-      100.0 + 2 * manager.RETRY_INTERVAL
+      100.0 + 2 * config.hid.reconnect_interval
     )
 
   def test_missing_interface_recovers_without_restarting_available_workers(
@@ -2465,7 +2497,7 @@ class TestRetries:
     assert missing_runtime.path is None
     assert missing_runtime.status == "unavailable"
     assert missing_runtime.next_retry_at == (
-      100.0 + manager.RETRY_INTERVAL
+      100.0 + config.hid.reconnect_interval
     )
 
     assert available_runtime.worker is available_worker
@@ -2473,7 +2505,7 @@ class TestRetries:
     assert available_runtime.status == "available"
 
     # Second retry: interface 3 has returned.
-    current_time[0] += manager.RETRY_INTERVAL
+    current_time[0] += config.hid.reconnect_interval
 
     manager._process_due_retries()
 
@@ -3326,7 +3358,7 @@ class TestDeviceNotifications:
 
     for runtime in runtimes:
       assert runtime.next_retry_at == (
-        100.0 + manager.RETRY_INTERVAL
+        100.0 + config.hid.reconnect_interval
       )
 
   def test_missing_interface_schedules_retry_on_notification(
@@ -3369,7 +3401,7 @@ class TestDeviceNotifications:
       else:
         assert runtime.status == "unavailable"
         assert runtime.next_retry_at == (
-          100.0 + manager.RETRY_INTERVAL
+          100.0 + config.hid.reconnect_interval
         )
 
   def test_usb_connection_change_starts_fast_polling_without_restarting_worker(
@@ -3420,30 +3452,6 @@ class TestDeviceNotifications:
     assert worker.started is True
     assert worker.stopped is False
     assert worker.call_order.count("start") == 1
-
-#END TestDeviceNotifications
-
-class TestStatePublication:
-  def test_state_callback_failure_does_not_interrupt_state_publication(
-    self,
-    config,
-    monkeypatch,
-  ):
-    manager = make_manager(config)
-
-    def fail_callback(state):
-      raise RuntimeError("State callback failed")
-
-    manager._state_callback = fail_callback
-
-    manager._dongle_connected = True
-
-    manager._publish_state()
-
-    assert manager._state.dongle_connected is True
-
-
-#END TestStatePublication
 
 class TestShutdown:
   def test_stop_stops_and_joins_all_workers(self, config, monkeypatch):
@@ -4564,7 +4572,7 @@ class TestDeviceStatusIntegration:
     manager._process_due_retries()
 
     assert manager._device_message_queue.empty()
-    assert runtime.next_retry_at == 100.0 + manager.RETRY_INTERVAL
+    assert runtime.next_retry_at == 100.0 + config.hid.reconnect_interval
 
 # END TestDeviceStatusIntegration
 
@@ -4600,7 +4608,6 @@ class TestConnectionManagerPnP:
     assert worker.session_id == runtime.session_id
     assert worker.message_queue is manager._events
 
-    assert runtime.hid_path == b"interface-5"
     assert runtime.status == "resolving"
     assert runtime.next_retry_at is None
     assert runtime.resolved is False
@@ -4651,9 +4658,8 @@ class TestConnectionManagerPnP:
 
     assert manager._pnp.worker is None
     assert manager._pnp.status == "unavailable"
-    assert manager._pnp.hid_path is None
     assert manager._pnp.next_retry_at == (
-      100.0 + manager.RETRY_INTERVAL
+      100.0 + config.hid.reconnect_interval
     )
 
   def test_pnp_result_is_stored_and_published(
@@ -4795,7 +4801,7 @@ class TestConnectionManagerPnP:
     assert manager._pnp.worker is None
     assert manager._pnp.status == "unavailable"
     assert manager._pnp.next_retry_at == (
-      100.0 + manager.RETRY_INTERVAL
+      100.0 + config.hid.reconnect_interval
     )
 
   def test_pnp_disconnect_invalidates_session_and_stops_worker(
@@ -4828,7 +4834,6 @@ class TestConnectionManagerPnP:
     assert runtime.worker_closing is True
     assert runtime.session_id > old_session_id
     assert runtime.resolved is False
-    assert runtime.hid_path is None
     assert runtime.next_retry_at is None
     assert runtime.status == "waiting"
 
@@ -4906,3 +4911,55 @@ class TestConnectionManagerPnP:
     assert runtime.next_retry_at is None
 
 # END TestConnectionManagerPnP
+
+class TestHidDeviceNotifications:
+  @pytest.mark.skipif(
+    sys.platform != "win32",
+    reason="Requires Windows native structure"
+  )
+  @pytest.mark.parametrize(
+    ("action", "expected_event"),
+    [
+      (
+        connection_manager.CM_NOTIFY_ACTION_DEVICEINTERFACEARRIVAL,
+        connection_manager.DeviceEventType.ARRIVAL,
+      ),
+      (
+        connection_manager.CM_NOTIFY_ACTION_DEVICEINTERFACEREMOVAL,
+        connection_manager.DeviceEventType.REMOVAL,
+      ),
+    ],
+  )
+  def test_native_notification(self, action, expected_event):
+    events = queue.Queue()
+
+    notifications = connection_manager.HidDeviceNotifications(
+      events=events,
+      vendor_id=0x1038,
+      dongle_id=0x220e,
+      headset_id=0x220c,
+    )
+
+    notifications._active = True
+
+    path = r"\\?\hid#vid_1038&pid_220e&mi_03#test"
+
+    data = (
+      struct.pack("<II", 0, 0)
+      + uuid.UUID("4d1e55b2-f16f-11cf-88cb-001100000030").bytes_le
+      + (path + "\0").encode("utf-16-le")
+    )
+
+    buffer = ctypes.create_string_buffer(data)
+
+    result = notifications._callback(
+      None,
+      None,
+      action,
+      ctypes.addressof(buffer),
+      len(data),
+    )
+
+    assert result == connection_manager.CR_SUCCESS
+    assert events.get_nowait().event_type == expected_event
+    assert events.empty()

@@ -614,7 +614,83 @@ class TestShutdown:
 
     assert controller.stop() is True
     assert controller.state.status == "stopped"
+  
+  def test_stop_restores_output_after_pending_events(self, monkeypatch):
+    class DrainingThread(FakeThread):
+      def join(self, timeout=None):
+        self.target()
+        super().join(timeout)
 
+    monkeypatch.setattr(
+      audio_controller.threading,
+      "Thread",
+      DrainingThread,
+    )
+
+    discovery = FakeAudioDiscovery()
+
+    original_devices = {
+      "console": "speakers",
+      "multimedia": "speakers",
+      "communications": "speakers",
+    }
+
+    discovery.default_devices["output"] = original_devices.copy()
+
+    device = FakeArctisDevice(
+      SimpleNamespace(
+        headset_on="off",
+        pnp_device=SimpleNamespace(
+          audio_render_instance_id="arctis-render",
+          audio_capture_instance_id=None,
+        ),
+      )
+    )
+
+    controller = create_controller(discovery, device)
+    controller.start()
+
+    controller._process_refresh_finished({
+      "status": "ready",
+      "catalog": {
+        "devices": [],
+        "outputs": [
+          {
+            "id": "arctis-output",
+            "pnp_instance_id": "arctis-render",
+            "available": True,
+          },
+        ],
+        "inputs": [],
+      },
+    })
+
+    device.state.headset_on = "on"
+
+    controller.on_device_event(
+      SimpleNamespace(
+        event_type="headset_power_changed",
+        state=device.state,
+      )
+    )
+
+    assert discovery.set_default_device_calls == []
+    assert controller.stop() is True
+
+    assert discovery.set_default_device_calls == [
+      {
+        "flow": "output",
+        "devices": {
+          "console": "arctis-output",
+          "multimedia": "arctis-output",
+          "communications": "arctis-output",
+        },
+      },
+      {
+        "flow": "output",
+        "devices": original_devices,
+      },
+    ]
 
 # END TestShutdown
 
@@ -1043,10 +1119,19 @@ class TestAutomaticDeviceSwitching:
     discovery = FakeAudioDiscovery()
     controller = create_controller(discovery)
 
+    controller._process_refresh_finished({
+      "status": "ready",
+      "catalog": {
+        "devices": [],
+        "outputs": [],
+        "inputs": [],
+      },
+    })
+
     event = SimpleNamespace(
-      event_type="headset_powered_on",
+      event_type="headset_power_changed",
       state=SimpleNamespace(
-        powered_on=True,
+        headset_on="on",
         pnp_device=None,
       ),
     )
@@ -1054,6 +1139,7 @@ class TestAutomaticDeviceSwitching:
     controller._process_device_event(event)
 
     assert discovery.set_default_device_calls == []
+    assert controller._original_output_devices is None
 
   def test_ignores_own_default_device_change_notification(self):
     controller = create_controller(
@@ -1477,7 +1563,7 @@ class TestAutomaticDeviceSwitching:
       "Windows rejected the output change"
     )
 
-  def test_does_not_restore_original_devices_when_initial_output_switch_fails(self):
+  def test_restores_original_devices_after_initial_output_switch_fails(self):
     discovery = FakeAudioDiscovery()
 
     original_devices = {
@@ -1490,7 +1576,7 @@ class TestAutomaticDeviceSwitching:
     discovery.set_default_device_errors["output"] = RuntimeError(
       "Windows rejected the output change"
     )
-    discovery.set_default_device_errors.pop("output")
+    
 
     device = FakeArctisDevice()
 
@@ -1510,6 +1596,10 @@ class TestAutomaticDeviceSwitching:
         output_id="arctis-output",
       )
     )
+
+    assert controller._pending_default_device_changes == {}
+
+    discovery.set_default_device_errors.pop("output")
 
     controller._process_device_event(
       SimpleNamespace(
@@ -1541,5 +1631,132 @@ class TestAutomaticDeviceSwitching:
     ]
 
     assert controller._original_output_devices is None
+
+  def test_catalog_refresh_preserves_manual_output_override(self):
+    discovery = FakeAudioDiscovery()
+
+    discovery.default_devices["output"] = {
+      "console": "speakers",
+      "multimedia": "speakers",
+      "communications": "speakers",
+    }
+
+    device = FakeArctisDevice(
+      SimpleNamespace(
+        headset_on="on",
+        pnp_device=SimpleNamespace(
+          audio_render_instance_id="arctis-render",
+          audio_capture_instance_id=None,
+        ),
+      )
+    )
+
+    controller = create_controller(discovery, device)
+
+    payload = {
+      "status": "ready",
+      "catalog": {
+        "devices": [],
+        "outputs": [
+          {
+            "id": "arctis-output",
+            "pnp_instance_id": "arctis-render",
+            "available": True,
+          },
+        ],
+        "inputs": [],
+      },
+    }
+
+    controller._process_refresh_finished(payload)
+
+    assert len(discovery.set_default_device_calls) == 1
+
+    controller._process_default_device_changed({
+      "flow": "output",
+      "role": "console",
+      "endpoint_id": "manual-output",
+    })
+
+    controller._process_refresh_finished(payload)
+
+    assert controller.state.manual_output_override is True
+    assert len(discovery.set_default_device_calls) == 1
+
+  @pytest.mark.parametrize("manual_override", [False, True])
+  def test_switches_output_when_pnp_arrives_late(
+    self, manual_override
+  ):
+    discovery = FakeAudioDiscovery()
+
+    discovery.default_devices["output"] = {
+      "console": "speakers",
+      "multimedia": "speakers",
+      "communications": "speakers",
+    }
+
+    device = FakeArctisDevice(
+      SimpleNamespace(
+        headset_on="on",
+        pnp_device=None,
+      )
+    )
+
+    controller = create_controller(discovery, device)
+
+    controller._process_refresh_finished({
+      "status": "ready",
+      "catalog": {
+        "devices": [],
+        "outputs": [
+          {
+            "id": "arctis-output",
+            "pnp_instance_id": "arctis-render",
+            "available": True,
+          },
+        ],
+        "inputs": [],
+      },
+    })
+
+    assert discovery.set_default_device_calls == []
+
+    if manual_override:
+      controller._process_default_device_changed({
+        "flow": "output",
+        "role": "console",
+        "endpoint_id": "manual-output",
+      })
+
+    device.state.pnp_device = SimpleNamespace(
+      audio_render_instance_id="arctis-render",
+      audio_capture_instance_id=None,
+    )
+
+    event = SimpleNamespace(
+      event_type="pnp_device_connected",
+      state=device.state,
+    )
+
+    controller._process_device_event(event)
+    controller._process_device_event(event)
+
+    assert controller.state.arctis_endpoints.output_id == (
+      "arctis-output"
+    )
+
+    if manual_override:
+      assert discovery.set_default_device_calls == []
+    else:
+      assert discovery.set_default_device_calls == [
+        {
+          "flow": "output",
+          "devices": {
+            "console": "arctis-output",
+            "multimedia": "arctis-output",
+            "communications": "arctis-output",
+          },
+        },
+      ]
 
 # END TestAutomaticDeviceSwitching

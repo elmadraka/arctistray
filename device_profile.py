@@ -25,9 +25,6 @@ def _freeze_value(value):
 class HIDConfig:
   read_timeout_ms: int
   reconnect_interval: float
-  retry_interval_ms: int
-  retry_window: float
-
 
 @dataclass(frozen=True, slots=True)
 class InterfaceConfig:
@@ -35,7 +32,6 @@ class InterfaceConfig:
   mode: str
   config: Mapping[str, Any]
   definitions: Mapping[str, Any]
-
 
 @dataclass(frozen=True, slots=True)
 class DeviceConfig:
@@ -196,8 +192,6 @@ def _validate_hid_config(data):
     required={
       "read_timeout_ms",
       "reconnect_interval",
-      "retry_interval_ms",
-      "retry_window",
     },
   )
 
@@ -210,16 +204,6 @@ def _validate_hid_config(data):
     reconnect_interval=_require_number(
       data["reconnect_interval"],
       f"{path}.reconnect_interval",
-      minimum=0.001,
-    ),
-    retry_interval_ms=_require_integer(
-      data["retry_interval_ms"],
-      f"{path}.retry_interval_ms",
-      minimum=1,
-    ),
-    retry_window=_require_number(
-      data["retry_window"],
-      f"{path}.retry_window",
       minimum=0.001,
     ),
   )
@@ -326,7 +310,6 @@ def _validate_interface_config(data, path):
       "usage_page",
       "usage",
       "report_size",
-      "endpoint_in",
     },
     optional={"polling"},
   )
@@ -351,18 +334,10 @@ def _validate_interface_config(data, path):
     minimum=1,
   )
 
-  endpoint_in = _require_integer(
-    data["endpoint_in"],
-    f"{path}.endpoint_in",
-    minimum=0x80,
-    maximum=0xff,
-  )
-
   return {
     "usage_page": usage_page,
     "usage": usage,
     "report_size": report_size,
-    "endpoint_in": endpoint_in,
     **(
       {"polling": data["polling"]}
       if "polling" in data
@@ -388,6 +363,12 @@ def _validate_polling_config(data, path):
     f"{path}.refresh_interval",
     minimum=0.001,
   )
+
+  if ("transition_interval" in data) != ("transition_timeout" in data):
+    raise ValueError(
+      f"{path}.transition_interval and transition_timeout "
+      "must be provided together"
+    )
 
   transition_interval = None
   transition_timeout = None
