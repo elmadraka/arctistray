@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
   QStyle,
   QStyleOptionSlider,
   QStylePainter,
+  QGraphicsDropShadowEffect,
 )
 
 from device_indicator import get_device_indicator, GRAY
@@ -454,7 +455,7 @@ class TrayPanel(QWidget):
       | Qt.WindowType.WindowStaysOnTopHint
       if debug
       else Qt.WindowType.Popup
-    ) | Qt.WindowType.FramelessWindowHint
+    ) | Qt.WindowType.FramelessWindowHint | Qt.WindowType.NoDropShadowWindowHint
 
     super().__init__(None, window_flags)
 
@@ -744,7 +745,7 @@ class TrayPanel(QWidget):
 
   def _build_ui(self):
     root = QVBoxLayout(self)
-    root.setContentsMargins(0, 0, 0, 0)
+    root.setContentsMargins(18, 18, 18, 22)
     root.setSpacing(0)
     root.setSizeConstraint(
       QVBoxLayout.SizeConstraint.SetFixedSize
@@ -757,6 +758,13 @@ class TrayPanel(QWidget):
     layout = QVBoxLayout(self.card)
     layout.setContentsMargins(14, 14, 14, 10)
     layout.setSpacing(10)
+
+    shadow = QGraphicsDropShadowEffect(self.card)
+    shadow.setBlurRadius(16)
+    shadow.setOffset(0, 3)
+    shadow.setColor(QColor(0, 0, 0, 100))
+
+    self.card.setGraphicsEffect(shadow)
 
     root.addWidget(self.card)
 
@@ -941,7 +949,7 @@ class TrayPanel(QWidget):
 
     footer.addWidget(left_container)
 
-    self.version = QLabel("v1.2.0")
+    self.version = QLabel("v1.2.1")
     self.version.setAlignment(
       Qt.AlignmentFlag.AlignCenter
     )
