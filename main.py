@@ -12,6 +12,7 @@ from tray_ui import TrayController, show_notification
 from windows_single_instance import single_instance
 from app_settings import load_settings, portable_path, save_settings
 from dataclasses import replace
+from device_indicator import BatteryWarning, get_device_indicator
 
 from windows_startup import (
   is_startup_supported,
@@ -125,9 +126,28 @@ def run_application(args, qt_args):
   controller.panel.update_audio_devices(audio_catalog, settings)
 
   pending_events = queue.Queue()
+  battery_warning = BatteryWarning()
+  notification = None
+
+  def show_app_notification(message_key, **kwargs):
+    nonlocal notification
+
+    if notification is not None:
+      notification.close()
+
+    current = show_notification(message_key, **kwargs)
+    notification = current
+
+    def clear_notification(*_args):
+      nonlocal notification
+
+      if notification is current:
+        notification = None
+
+    current.destroyed.connect(clear_notification)
 
   def on_device_event(event):
-    pending_events.put(("device", None))
+    pending_events.put(("device", event.state))
 
   device = ArctisDevice(
     "arctis_7_plus.yml",
@@ -143,6 +163,9 @@ def run_application(args, qt_args):
     if event == "audio_devices_changed":
       pending_events.put(("audio_catalog", payload["catalog"]))
 
+    elif event == "automatic_output_activated":
+      pending_events.put(("output_activated", device.state))
+      
   audio_controller.add_listener(on_audio_event)
 
   def apply_settings(updated_settings):
@@ -199,7 +222,7 @@ def run_application(args, qt_args):
     device.stop()
     raise
 
-  controller.panel.update_device_state(
+  controller.update_device_state(
     device.name,
     device.state,
   )
@@ -209,6 +232,7 @@ def run_application(args, qt_args):
 
     device_changed = False
     catalog_changed = False
+    notify_low_battery = False
 
     while True:
       try:
@@ -218,12 +242,23 @@ def run_application(args, qt_args):
 
       if event == "device":
         device_changed = True
+
+        if battery_warning.update(payload):
+          notify_low_battery = True
+
+      elif event == "output_activated":
+        if battery_warning.update(
+          payload,
+          output_activated=True,
+        ):
+          notify_low_battery = True
+
       elif event == "audio_catalog":
         audio_catalog = payload
         catalog_changed = True
 
     if device_changed:
-      controller.panel.update_device_state(
+      controller.update_device_state(
         device.name,
         device.state,
       )
@@ -233,6 +268,15 @@ def run_application(args, qt_args):
         audio_catalog,
         settings,
       )
+
+    if notify_low_battery:
+      indicator = get_device_indicator(device.state)
+
+      if indicator.critical:
+        show_app_notification(
+          "battery_low",
+          indicator=indicator,
+        )
 
   update_timer = QTimer(app)
   update_timer.timeout.connect(refresh_device_state)
@@ -263,7 +307,7 @@ def run_application(args, qt_args):
   interrupt_timer.start(200)
 
   if not args.startup and not args.debug:
-    notification = show_notification("started")
+    show_app_notification("started")
 
   try:
     return app.exec()

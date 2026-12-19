@@ -2138,3 +2138,119 @@ class TestAutomaticInputSwitching:
       "flow": "input",
       "devices": input_devices,
     }
+
+@pytest.mark.parametrize(
+  ("changed_roles", "fails"),
+  [
+    ({"console"}, False),
+    (set(), False),
+    (set(), True),
+  ],
+)
+def test_automatic_output_activation_event(
+  monkeypatch,
+  changed_roles,
+  fails,
+):
+  discovery = FakeAudioDiscovery()
+
+  settings = AppSettings(
+    auto_input=True,
+    input_device="mic",
+  )
+
+  controller = create_controller(
+    discovery,
+    settings=settings,
+  )
+
+  controller._default_devices_loaded.update(
+    ("output", "input")
+  )
+
+  controller._catalog = {
+    "inputs": [
+      {
+        "id": "mic",
+        "available": True,
+      },
+    ],
+  }
+
+  discovery.available_endpoints.add("mic")
+
+  controller._set_state(
+    arctis_endpoints=audio_controller.ArctisAudioEndpoints(
+      output_id="arctis-output",
+    ),
+    default_output=audio_controller.DefaultAudioDevices(
+      console="speakers",
+      multimedia="speakers",
+      communications="speakers",
+    ),
+  )
+
+  original_set_devices = discovery.set_default_devices
+
+  def set_devices(flow, devices):
+    result = original_set_devices(flow, devices)
+
+    if flow == "output":
+      return changed_roles
+
+    return result
+
+  monkeypatch.setattr(
+    discovery,
+    "set_default_devices",
+    set_devices,
+  )
+
+  if fails:
+    discovery.set_default_device_errors["output"] = RuntimeError(
+      "Windows rejected the output change"
+    )
+
+  events = []
+
+  controller.add_listener(
+    lambda controller, event, **payload:
+      events.append((event, payload))
+  )
+
+  controller._activate_audio_devices("on")
+
+  activation_events = [
+    payload
+    for event, payload in events
+    if event == "automatic_output_activated"
+  ]
+
+  if changed_roles and not fails:
+    assert activation_events == [
+      {
+        "endpoint_id": "arctis-output",
+        "roles": frozenset(changed_roles),
+      },
+    ]
+  else:
+    assert activation_events == []
+
+  flows = [
+    call["flow"]
+    for call in discovery.set_default_device_calls
+  ]
+
+  assert flows == (
+    ["output"] if fails else ["output", "input"]
+  )
+
+  if not fails:
+    events.clear()
+
+    controller._restore_devices("output")
+
+    assert not any(
+      event == "automatic_output_activated"
+      for event, _ in events
+    )

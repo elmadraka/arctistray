@@ -39,6 +39,8 @@ from PySide6.QtWidgets import (
   QStylePainter,
 )
 
+from device_indicator import get_device_indicator, GRAY
+
 
 TRANSLATIONS = {
   "es": {
@@ -65,6 +67,13 @@ TRANSLATIONS = {
     "unavailable": "No disponible",
     "settings_save_failed": "No se ha podido guardar la configuración.",
     "startup_save_failed": "No se ha podido modificar el inicio automático.",
+    "powered_on": "Encendidos",
+    "powered_off": "Apagados",
+    "no_connection": "Sin conexión",
+    "battery": "Batería",
+    "battery_critical": "Batería crítica",
+    "battery_unknown": "Batería desconocida",
+    "battery_low": "Batería baja en los auriculares.",
   },
   "en": {
     "unknown": "Unknown",
@@ -90,6 +99,13 @@ TRANSLATIONS = {
     "unavailable": "Unavailable",
     "settings_save_failed": "Settings could not be saved.",
     "startup_save_failed": "Automatic startup could not be changed.",
+    "powered_on": "Powered on",
+    "powered_off": "Powered off",
+    "no_connection": "No connection",
+    "battery": "Battery",
+    "battery_critical": "Critical battery",
+    "battery_unknown": "Unknown battery level",
+    "battery_low": "Headset battery is low.",
   },
 }
 
@@ -141,8 +157,125 @@ def _create_app_icon() -> QIcon:
 
   return QIcon(pixmap)
 
+def _create_device_icon(indicator, blink_on=True):
+  pixmap = QPixmap(64, 64)
+  pixmap.fill(Qt.GlobalColor.transparent)
 
-def show_notification(message_key):
+  painter = QPainter(pixmap)
+  painter.setRenderHint(
+    QPainter.RenderHint.Antialiasing
+  )
+
+  color = QColor(
+    GRAY
+    if indicator.critical and not blink_on
+    else indicator.color
+  )
+
+  pen = QPen(color, 4)
+  pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+  pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+
+  painter.setPen(pen)
+  painter.setBrush(Qt.BrushStyle.NoBrush)
+
+  if indicator.icon == "receiver":
+    painter.drawRoundedRect(
+      QRectF(13, 25, 38, 33),
+      5,
+      5,
+    )
+
+    painter.drawRoundedRect(
+      QRectF(22, 7, 20, 18),
+      2,
+      2,
+    )
+
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(color)
+
+    painter.drawRect(QRectF(26, 12, 4, 5))
+    painter.drawRect(QRectF(34, 12, 4, 5))
+
+  else:
+    painter.drawRoundedRect(
+      QRectF(4, 17, 50, 30),
+      4,
+      4,
+    )
+
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(color)
+
+    painter.drawRoundedRect(
+      QRectF(56, 24, 5, 16),
+      2,
+      2,
+    )
+
+    segments = {
+      4: 3,
+      3: 2,
+      2: 1,
+    }.get(indicator.battery_level, 0)
+
+    for index in range(segments):
+      painter.drawRoundedRect(
+        QRectF(9 + index * 15, 22, 12, 20),
+        1.5,
+        1.5,
+      )
+
+    if indicator.charging:
+      bolt = QPainterPath()
+      bolt.moveTo(35, 10)
+      bolt.lineTo(21, 34)
+      bolt.lineTo(31, 34)
+      bolt.lineTo(26, 54)
+      bolt.lineTo(44, 28)
+      bolt.lineTo(33, 28)
+      bolt.closeSubpath()
+
+      palette = QApplication.palette()
+
+      painter.setPen(QPen(
+        palette.color(palette.ColorRole.Window),
+        3,
+      ))
+
+      painter.setBrush(color)
+      painter.drawPath(bolt)
+
+  painter.end()
+
+  return QIcon(pixmap)
+
+
+def _device_tooltip(indicator, language):
+  translations = TRANSLATIONS[language]
+
+  if indicator.icon == "receiver":
+    detail = translations[indicator.status]
+
+  elif indicator.critical:
+    detail = translations["battery_critical"]
+
+  elif indicator.battery_percent is not None:
+    detail = (
+      f'{translations["battery"]}: '
+      f'{indicator.battery_percent}%'
+    )
+
+  else:
+    detail = translations["battery_unknown"]
+
+  if indicator.charging:
+    detail += f' · {translations["charging"]}'
+
+  return f"ArctisTray · {detail}"
+
+def show_notification(message_key, *, indicator=None):
   notification = QWidget(
     None,
     Qt.WindowType.Tool
@@ -188,8 +321,14 @@ def show_notification(message_key):
   row.setContentsMargins(14, 12, 14, 12)
   row.setSpacing(12)
 
+  notification_icon = (
+    _create_device_icon(indicator)
+    if indicator is not None
+    else _create_app_icon()
+  )
+
   icon = QLabel()
-  icon.setPixmap(_create_app_icon().pixmap(32, 32))
+  icon.setPixmap(notification_icon.pixmap(32, 32))
   row.addWidget(icon, 0, Qt.AlignmentFlag.AlignVCenter)
 
   content = QVBoxLayout()
@@ -210,10 +349,10 @@ def show_notification(message_key):
   message.setMinimumWidth(
     max(
       message.fontMetrics().horizontalAdvance(translations[key])
-      for key in ("started", "already_running")
+      for key in ("started", "already_running", "battery_low")
     )
   )
-
+  
   content.addWidget(title)
   content.addWidget(message)
   row.addLayout(content, 1)
@@ -852,6 +991,12 @@ class TrayController:
     self.panel = TrayPanel(debug=debug)
     self.panel.resized.connect(self._on_panel_resized)
 
+    self._indicator = None
+    self._blink_on = True
+
+    self._blink_timer = QTimer(app)
+    self._blink_timer.timeout.connect(self._toggle_blink)
+
     self.tray = QSystemTrayIcon()
     self.tray.setIcon(_create_app_icon())
     self.tray.setToolTip("ArctisTray")
@@ -872,57 +1017,48 @@ class TrayController:
     if self.panel.isVisible():
       self._position_panel()
 
-  def show_started_notification(self):
-    self.tray.showMessage(
-      "ArctisTray",
-      TRANSLATIONS[self.panel.language]["started"],
-      QSystemTrayIcon.MessageIcon.Information,
-      3000,
+  def update_device_state(self, device_name, state):
+    self.panel.update_device_state(device_name, state)
+
+    indicator = get_device_indicator(state)
+
+    if indicator == self._indicator:
+      return
+
+    self._indicator = indicator
+
+    if indicator.critical:
+      if not self._blink_timer.isActive():
+        self._blink_on = True
+        self._blink_timer.start(500)
+    else:
+      self._blink_timer.stop()
+      self._blink_on = True
+
+    self.tray.setToolTip(
+      _device_tooltip(indicator, self.panel.language)
     )
 
-  def _create_icon(self) -> QIcon:
-    pixmap = QPixmap(64, 64)
-    pixmap.fill(Qt.GlobalColor.transparent)
+    self._update_icon()
 
-    painter = QPainter(pixmap)
-    painter.setRenderHint(
-      QPainter.RenderHint.Antialiasing
-    )
+  def _toggle_blink(self):
+    if self._indicator is None or not self._indicator.critical:
+      return
 
-    color = self.app.palette().color(
-      self.app.palette().ColorRole.WindowText
-    )
-
-    pen = QPen(color, 5)
-    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-    pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
-
-    painter.setPen(pen)
-
-    path = QPainterPath()
-    path.moveTo(12, 35)
-    path.cubicTo(12, 5, 52, 5, 52, 35)
-
-    painter.drawPath(path)
-
-    painter.drawRoundedRect(
-      QRectF(8, 31, 11, 21),
-      4,
-      4,
-    )
-
-    painter.drawRoundedRect(
-      QRectF(45, 31, 11, 21),
-      4,
-      4,
-    )
-
-    painter.end()
-
-    return QIcon(pixmap)
+    self._blink_on = not self._blink_on
+    self._update_icon()
 
   def _update_icon(self, *_args):
-    self.tray.setIcon(_create_app_icon())
+    if self._indicator is None:
+      self.tray.setIcon(_create_app_icon())
+      return
+
+    icon = _create_device_icon(
+      self._indicator,
+      blink_on=self._blink_on,
+    )
+
+    self.tray.setIcon(icon)
 
   def _on_tray_activated(self, reason):
     if reason in (

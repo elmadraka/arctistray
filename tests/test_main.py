@@ -279,3 +279,95 @@ def test_first_instance_notification(
     application.show_notification.assert_called_once_with("started")
   else:
     application.show_notification.assert_not_called()
+
+@pytest.mark.parametrize("startup", [False, True])
+def test_critical_battery_notification(
+  monkeypatch,
+  startup,
+):
+  for name in (
+    "QApplication",
+    "QSystemTrayIcon",
+    "TrayController",
+    "configure_startup",
+    "load_settings",
+    "ArctisDevice",
+    "AudioController",
+    "QTimer",
+    "show_notification",
+  ):
+    monkeypatch.setattr(application, name, Mock())
+
+  monkeypatch.setattr(
+    application,
+    "signal",
+    Mock(SIGINT=application.signal.SIGINT),
+  )
+
+  app = application.QApplication.return_value
+  started_notice = Mock()
+  battery_notice = Mock()
+
+  application.show_notification.side_effect = (
+    [battery_notice]
+    if startup
+    else [started_notice, battery_notice]
+  )
+
+  def simulate_events():
+    device = application.ArctisDevice.return_value
+    audio = application.AudioController.return_value
+
+    device.state = SimpleNamespace(
+      dongle_connected=True,
+      headset_on="on",
+      battery_level=0,
+      battery_status="discharging",
+    )
+
+    device_callback = (
+      application.ArctisDevice.call_args.kwargs["on_event"]
+    )
+
+    audio_callback = (
+      audio.add_listener.call_args.args[0]
+    )
+
+    refresh = (
+      application.QTimer.return_value
+      .timeout.connect.call_args_list[0].args[0]
+    )
+
+    device_callback(SimpleNamespace(state=device.state))
+    refresh()
+
+    assert application.show_notification.call_count == (
+      0 if startup else 1
+    )
+
+    audio_callback(audio, "automatic_output_activated")
+    refresh()
+
+    device_callback(SimpleNamespace(state=device.state))
+    audio_callback(audio, "automatic_output_activated")
+    refresh()
+
+    return 0
+
+  app.exec.side_effect = simulate_events
+
+  assert application.run_application(
+    SimpleNamespace(debug=False, startup=startup),
+    [],
+  ) == 0
+
+  calls = application.show_notification.call_args_list
+
+  assert len(calls) == (1 if startup else 2)
+
+  assert calls[-1].args == ("battery_low",)
+  assert calls[-1].kwargs["indicator"].critical is True
+
+  if not startup:
+    assert calls[0].args == ("started",)
+    started_notice.close.assert_called_once()

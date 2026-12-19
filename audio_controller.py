@@ -324,12 +324,23 @@ class AudioController:
 
     self._save_original_devices("output")
 
-    if self._switch_devices("output", {
+    changed_roles = self._switch_devices("output", {
       "console": output_id,
       "multimedia": output_id,
       "communications": output_id,
-    }):
-      self._activate_configured_input()
+    })
+
+    if changed_roles is None:
+      return
+
+    if changed_roles:
+      self._emit(
+        "automatic_output_activated",
+        endpoint_id=output_id,
+        roles=frozenset(changed_roles),
+      )
+
+    self._activate_configured_input()
 
   def _activate_configured_input(self):
     if (
@@ -598,7 +609,7 @@ class AudioController:
 
   def _switch_devices(self, flow, devices):
     if not devices or getattr(self.state, f"manual_{flow}_override"):
-      return False
+      return None
 
     pending = {
       (flow, role, endpoint_id)
@@ -619,7 +630,7 @@ class AudioController:
       for change in pending:
         self._pending_default_device_changes.pop(change, None)
       self._emit("error", error=f"Failed to switch {flow} devices: {exc}")
-      return False
+      return None
 
     for role, endpoint_id in devices.items():
       if role not in changed_roles:
@@ -628,7 +639,7 @@ class AudioController:
           None,
         )
 
-    return True
+    return changed_roles
 
   def _process_device_event(self, event):
     """Process an ArctisDevice event."""
