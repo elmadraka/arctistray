@@ -274,14 +274,8 @@ def run_application(args, qt_args):
           )
         ):
           notify_low_battery = True
-
-        if (
-          not change["initial"]
-          and (
-            change["output_changed"]
-            or change["input_changed"]
-          )
-        ):
+          
+        if change["output_changed"] or change["input_changed"]:
           audio_change = change
 
       elif event == "audio_catalog":

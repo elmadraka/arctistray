@@ -64,7 +64,6 @@ class AudioController:
     }
     self._catalog = None
     self._default_devices_loaded = set()
-    self._initial_audio_sync = True
     self._original_devices = {
       "output": None,
       "input": None,
@@ -225,8 +224,6 @@ class AudioController:
       self._original_devices[flow] = None
 
   def _restore_audio_devices(self):
-    self._initial_audio_sync = False
-
     output_roles = self._restore_devices("output")
     input_roles = self._restore_devices("input")
 
@@ -245,7 +242,6 @@ class AudioController:
         activated=False,
         output_changed=output_changed,
         input_changed=input_changed,
-        initial=False,
       )
 
   def start(self):
@@ -333,10 +329,6 @@ class AudioController:
     return False
 
   def _activate_audio_devices(self, headset_on):
-    if headset_on == "off":
-      self._initial_audio_sync = False
-      return
-
     output_id = self.state.arctis_endpoints.output_id
 
     if (
@@ -359,16 +351,13 @@ class AudioController:
       return
 
     input_changed = bool(self._activate_configured_input())
-    initial = self._initial_audio_sync
-    self._initial_audio_sync = False
-
+    
     if not self._stopped and (changed_roles or input_changed):
       self._emit(
         "automatic_audio_changed",
         activated=True,
         output_changed=bool(changed_roles),
         input_changed=input_changed,
-        initial=initial,
       )
 
   def _activate_configured_input(self):
@@ -436,9 +425,6 @@ class AudioController:
         self._update_arctis_pnp_ids(device_state)
         self._load_default_devices()
         self._activate_audio_devices(device_state.headset_on)
-
-        if getattr(device_state, "dongle_connected", None) is False:
-          self._initial_audio_sync = False
 
         self._emit(
           "audio_devices_changed",

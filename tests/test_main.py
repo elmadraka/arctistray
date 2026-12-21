@@ -589,7 +589,6 @@ def test_notification_settings_selection(
 @pytest.mark.parametrize(
   (
     "enabled",
-    "initial",
     "activated",
     "output_changed",
     "input_changed",
@@ -597,20 +596,18 @@ def test_notification_settings_selection(
     "expected_microphone",
   ),
   [
-    (True, False, True, True, True, "powered_on", True),
-    (True, False, True, True, False, "powered_on", False),
-    (True, False, True, False, True, "powered_on", True),
-    (True, False, False, True, True, "powered_off", True),
-    (True, False, False, True, False, "powered_off", False),
-    (True, True, True, True, True, None, False),
-    (False, False, True, True, True, None, False),
-    (True, False, True, False, False, None, False),
+    (True, True, True, True, "powered_on", True),
+    (True, True, True, False, "powered_on", False),
+    (True, True, False, True, "powered_on", True),
+    (True, False, True, True, "powered_off", True),
+    (True, False, True, False, "powered_off", False),
+    (False, True, True, True, None, False),
+    (True, True, False, False, None, False),
   ],
 )
 def test_audio_change_notification(
   monkeypatch,
   enabled,
-  initial,
   activated,
   output_changed,
   input_changed,
@@ -660,7 +657,6 @@ def test_audio_change_notification(
       activated=activated,
       output_changed=output_changed,
       input_changed=input_changed,
-      initial=initial,
     )
 
     refresh = (

@@ -2164,13 +2164,11 @@ class TestAutomaticInputSwitching:
         "activated": True,
         "output_changed": True,
         "input_changed": True,
-        "initial": False,
       },
       {
         "activated": False,
         "output_changed": True,
         "input_changed": True,
-        "initial": False,
       },
     ]
 
@@ -2271,7 +2269,6 @@ def test_automatic_audio_change_event(
         "activated": True,
         "output_changed": bool(changed_roles),
         "input_changed": bool(input_roles),
-        "initial": True,
       },
     ]
   else:
