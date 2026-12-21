@@ -14,7 +14,9 @@ class AppSettings:
   restore_output: str | None = None
   auto_input: bool = False
   input_device: str | None = None
-
+  notify_windows_startup: bool = False
+  notify_audio_change: bool = True
+  notify_low_battery: bool = True
 
 def portable_path(suffix):
   if getattr(sys, "frozen", False):
@@ -50,6 +52,15 @@ def load_settings(path=None):
     restore_output=_endpoint_id(data.get("restore_output")),
     auto_input=data.get("auto_input") is True,
     input_device=_endpoint_id(data.get("input_device")),
+    notify_windows_startup=(
+      data.get("notify_windows_startup") is True
+    ),
+    notify_audio_change=(
+      data.get("notify_audio_change") is not False
+    ),
+    notify_low_battery=(
+      data.get("notify_low_battery") is not False
+    ),
   )
 
 

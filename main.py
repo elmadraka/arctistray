@@ -124,6 +124,7 @@ def run_application(args, qt_args):
   audio_catalog = {}
 
   controller.panel.update_audio_devices(audio_catalog, settings)
+  controller.panel.update_notification_settings(settings)
 
   pending_events = queue.Queue()
   battery_warning = BatteryWarning()
@@ -135,7 +136,11 @@ def run_application(args, qt_args):
     if notification is not None:
       notification.close()
 
-    current = show_notification(message_key, **kwargs)
+    current = show_notification(
+      message_key,
+      on_click=controller.show_panel,
+      **kwargs,
+    )
     notification = current
 
     def clear_notification(*_args):
@@ -163,8 +168,11 @@ def run_application(args, qt_args):
     if event == "audio_devices_changed":
       pending_events.put(("audio_catalog", payload["catalog"]))
 
-    elif event == "automatic_output_activated":
-      pending_events.put(("output_activated", device.state))
+    elif event == "automatic_audio_changed":
+      pending_events.put((
+        "audio_changed",
+        (payload, device.state),
+      ))
 
   audio_controller.add_listener(on_audio_event)
 
@@ -179,6 +187,7 @@ def run_application(args, qt_args):
     except OSError:
       logger.exception("Failed to save settings.")
       controller.panel.update_audio_devices(audio_catalog, settings)
+      controller.panel.update_notification_settings(settings)
       controller.panel.show_settings_save_error()
       return
 
@@ -208,6 +217,19 @@ def run_application(args, qt_args):
     on_input_device_changed
   )
 
+  for key in (
+    "notify_windows_startup",
+    "notify_audio_change",
+    "notify_low_battery",
+  ):
+    checkbox = getattr(controller.panel, key)
+
+    checkbox.clicked.connect(
+      lambda checked, key=key: apply_settings(
+        replace(settings, **{key: checked})
+      )
+    )
+
   try:
     audio_controller.start()
   except Exception:
@@ -226,6 +248,7 @@ def run_application(args, qt_args):
     device_changed = False
     catalog_changed = False
     notify_low_battery = False
+    audio_change = None
 
     while True:
       try:
@@ -239,12 +262,27 @@ def run_application(args, qt_args):
         if battery_warning.update(payload):
           notify_low_battery = True
 
-      elif event == "output_activated":
-        if battery_warning.update(
-          payload,
-          output_activated=True,
+      elif event == "audio_changed":
+        change, state = payload
+
+        if (
+          change["activated"]
+          and change["output_changed"]
+          and battery_warning.update(
+            state,
+            output_activated=True,
+          )
         ):
           notify_low_battery = True
+
+        if (
+          not change["initial"]
+          and (
+            change["output_changed"]
+            or change["input_changed"]
+          )
+        ):
+          audio_change = change
 
       elif event == "audio_catalog":
         audio_catalog = payload
@@ -262,7 +300,7 @@ def run_application(args, qt_args):
         settings,
       )
 
-    if notify_low_battery:
+    if notify_low_battery and settings.notify_low_battery:
       indicator = get_device_indicator(device.state)
 
       if indicator.critical:
@@ -270,6 +308,15 @@ def run_application(args, qt_args):
           "battery_low",
           indicator=indicator,
         )
+        return
+
+    if settings.notify_audio_change and audio_change is not None:
+      activated = audio_change["activated"]
+            
+      show_app_notification(
+        "powered_on" if activated else "powered_off",
+        input_changed=audio_change["input_changed"],
+      )
 
   update_timer = QTimer(app)
   update_timer.timeout.connect(refresh_device_state)
@@ -299,7 +346,12 @@ def run_application(args, qt_args):
   )
   interrupt_timer.start(200)
 
-  if not args.startup and not args.debug:
+  if args.startup:
+    if settings.notify_windows_startup:
+      show_app_notification("started")
+
+
+  elif not args.debug:
     show_app_notification("started")
 
   try:

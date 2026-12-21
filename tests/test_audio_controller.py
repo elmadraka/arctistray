@@ -2139,17 +2139,56 @@ class TestAutomaticInputSwitching:
       "devices": input_devices,
     }
 
+  def test_audio_change_events_after_initial_power_off(self):
+    controller, discovery, _, _ = self.make_session()
+
+    events = []
+
+    controller.add_listener(
+      lambda controller, event, **payload:
+        events.append((event, payload))
+    )
+
+    self.power(controller, "off")
+    self.power(controller, "on")
+    self.power(controller, "off")
+
+    changes = [
+      payload
+      for event, payload in events
+      if event == "automatic_audio_changed"
+    ]
+
+    assert changes == [
+      {
+        "activated": True,
+        "output_changed": True,
+        "input_changed": True,
+        "initial": False,
+      },
+      {
+        "activated": False,
+        "output_changed": True,
+        "input_changed": True,
+        "initial": False,
+      },
+    ]
+
+
 @pytest.mark.parametrize(
-  ("changed_roles", "fails"),
+  ("changed_roles", "input_roles", "fails"),
   [
-    ({"console"}, False),
-    (set(), False),
-    (set(), True),
+    ({"console"}, {"console"}, False),
+    ({"console"}, set(), False),
+    (set(), {"console"}, False),
+    (set(), set(), False),
+    (set(), set(), True),
   ],
 )
-def test_automatic_output_activation_event(
+def test_automatic_audio_change_event(
   monkeypatch,
   changed_roles,
+  input_roles,
   fails,
 ):
   discovery = FakeAudioDiscovery()
@@ -2193,12 +2232,12 @@ def test_automatic_output_activation_event(
   original_set_devices = discovery.set_default_devices
 
   def set_devices(flow, devices):
-    result = original_set_devices(flow, devices)
+    original_set_devices(flow, devices)
 
     if flow == "output":
       return changed_roles
 
-    return result
+    return input_roles
 
   monkeypatch.setattr(
     discovery,
@@ -2223,14 +2262,16 @@ def test_automatic_output_activation_event(
   activation_events = [
     payload
     for event, payload in events
-    if event == "automatic_output_activated"
+    if event == "automatic_audio_changed"
   ]
 
-  if changed_roles and not fails:
+  if (changed_roles or input_roles) and not fails:
     assert activation_events == [
       {
-        "endpoint_id": "arctis-output",
-        "roles": frozenset(changed_roles),
+        "activated": True,
+        "output_changed": bool(changed_roles),
+        "input_changed": bool(input_roles),
+        "initial": True,
       },
     ]
   else:
@@ -2251,6 +2292,8 @@ def test_automatic_output_activation_event(
     controller._restore_devices("output")
 
     assert not any(
-      event == "automatic_output_activated"
+      event == "automatic_audio_changed"
       for event, _ in events
     )
+
+    

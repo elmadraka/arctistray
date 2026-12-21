@@ -384,3 +384,165 @@ def test_panel_initialization(qt_app, debug):
 
   finally:
     panel.close()
+
+@pytest.mark.parametrize(
+  ("reason", "expanded"),
+  [
+    (tray_ui.QSystemTrayIcon.ActivationReason.Trigger, False),
+    (tray_ui.QSystemTrayIcon.ActivationReason.Context, True),
+  ],
+)
+@pytest.mark.parametrize(
+  ("visible", "current_matches"),
+  [
+    (False, False),
+    (False, True),
+    (True, False),
+    (True, True),
+  ],
+)
+def test_tray_click_opens_requested_panel(
+  tray_controller,
+  reason,
+  expanded,
+  visible,
+  current_matches,
+):
+  controller, _ = tray_controller
+
+  controller.panel.isVisible.return_value = visible
+
+  controller.panel.settings_button.isChecked.return_value = (
+    expanded if current_matches else not expanded
+  )
+
+  controller._position_panel = Mock()
+
+  controller._on_tray_activated(reason)
+
+  if visible and current_matches:
+    controller.panel.hide.assert_called_once()
+    controller.panel.show.assert_not_called()
+
+  else:
+    controller.panel.hide.assert_not_called()
+
+    controller.panel.settings_button.setChecked.assert_called_once_with(
+      expanded
+    )
+
+    controller.panel.show.assert_called_once()
+    controller.panel.activateWindow.assert_called_once()
+
+@pytest.mark.parametrize("opens_panel", [False, True])
+def test_notification_click(qt_app, opens_panel):
+  from PySide6.QtTest import QTest
+
+  callback = Mock() if opens_panel else None
+
+  notification = tray_ui.show_notification(
+    "started" if opens_panel else "already_running",
+    on_click=callback,
+  )
+
+  notification.setAttribute(
+    tray_ui.Qt.WidgetAttribute.WA_DeleteOnClose,
+    False,
+  )
+
+  try:
+    QTest.mouseClick(
+      notification,
+      tray_ui.Qt.MouseButton.RightButton,
+    )
+
+    assert notification.isVisible()
+
+    if opens_panel:
+      callback.assert_not_called()
+
+    QTest.mouseClick(
+      notification,
+      tray_ui.Qt.MouseButton.LeftButton,
+    )
+
+    assert not notification.isVisible()
+
+    if opens_panel:
+      callback.assert_called_once_with()
+
+  finally:
+    notification.close()
+    notification.deleteLater()
+
+def test_notification_settings(qt_app):
+  panel = TrayPanel()
+
+  try:
+    panel.update_notification_settings(AppSettings())
+
+    assert not panel.notify_windows_startup.isChecked()
+    assert panel.notify_audio_change.isChecked()
+    assert panel.notify_low_battery.isChecked()
+
+    assert panel.notifications_container.isHidden()
+
+    panel.settings_button.setChecked(True)
+
+    assert panel.notifications_container.isHidden()
+
+    panel.notifications_button.setChecked(True)
+
+    assert not panel.notifications_container.isHidden()
+
+    panel.update_notification_settings(
+      AppSettings(
+        notify_windows_startup=True,
+        notify_audio_change=False,
+        notify_low_battery=False,
+      )
+    )
+
+    assert panel.notify_windows_startup.isChecked()
+    assert not panel.notify_audio_change.isChecked()
+    assert not panel.notify_low_battery.isChecked()
+
+    panel.settings_button.setChecked(False)
+
+    assert panel.notifications_container.isHidden()
+    assert not panel.notifications_button.isChecked()
+
+  finally:
+    panel.close()
+
+def test_audio_notifications_share_dimensions(qt_app):
+  sizes = []
+
+  for message_key, input_changed in (
+    ("powered_on", True),
+    ("powered_on", False),
+    ("powered_off", False),
+    ("powered_off", True),
+  ):
+    notification = tray_ui.show_notification(
+      message_key,
+      input_changed=input_changed,
+    )
+
+    try:
+      microphone = notification.findChild(
+        tray_ui.QLabel,
+        "notificationMicrophone",
+      )
+
+      assert (microphone is not None) == input_changed
+
+      sizes.append((
+        notification.width(),
+        notification.height(),
+      ))
+
+    finally:
+      notification.close()
+
+  assert len(set(sizes)) == 1

@@ -4,6 +4,8 @@ import main as application
 from contextlib import nullcontext
 from unittest.mock import Mock
 from types import SimpleNamespace
+from dataclasses import replace
+
 import app_settings
 
 @pytest.mark.parametrize(
@@ -232,18 +234,22 @@ def test_startup_read_error(startup_controls):
   write.assert_not_called()
 
 @pytest.mark.parametrize(
-  ("debug", "startup", "show_notice"),
+  ("debug", "startup", "notify_startup", "show_notice"),
   [
-    (False, False, True),
-    (True, False, False),
-    (False, True, False),
-    (True, True, False),
+    (False, False, False, True),
+    (True, False, False, False),
+    (False, True, False, False),
+    (True, True, False, False),
+    (False, True, True, True),
+    (True, True, True, True),
+    (False, False, True, True),
   ],
 )
 def test_first_instance_notification(
   monkeypatch,
   debug,
   startup,
+  notify_startup,
   show_notice,
 ):
   for name in (
@@ -273,17 +279,26 @@ def test_first_instance_notification(
     startup=startup,
   )
 
+  application.load_settings.return_value = app_settings.AppSettings(
+    notify_windows_startup=notify_startup,
+  )
+
   assert application.run_application(args, []) == 0
 
   if show_notice:
-    application.show_notification.assert_called_once_with("started")
+    application.show_notification.assert_called_once_with(
+      "started",
+      on_click=application.TrayController.return_value.show_panel,
+    )
   else:
     application.show_notification.assert_not_called()
 
 @pytest.mark.parametrize("startup", [False, True])
+@pytest.mark.parametrize("enabled", [False, True])
 def test_critical_battery_notification(
   monkeypatch,
   startup,
+  enabled,
 ):
   for name in (
     "QApplication",
@@ -307,6 +322,11 @@ def test_critical_battery_notification(
   app = application.QApplication.return_value
   started_notice = Mock()
   battery_notice = Mock()
+
+  application.load_settings.return_value = app_settings.AppSettings(
+    notify_audio_change=False,
+    notify_low_battery=enabled,
+  )
 
   application.show_notification.side_effect = (
     [battery_notice]
@@ -345,11 +365,25 @@ def test_critical_battery_notification(
       0 if startup else 1
     )
 
-    audio_callback(audio, "automatic_output_activated")
+    audio_callback(
+      audio,
+      "automatic_audio_changed",
+      activated=True,
+      output_changed=True,
+      input_changed=False,
+      initial=False,
+    )
     refresh()
 
     device_callback(SimpleNamespace(state=device.state))
-    audio_callback(audio, "automatic_output_activated")
+    audio_callback(
+      audio,
+      "automatic_audio_changed",
+      activated=True,
+      output_changed=True,
+      input_changed=False,
+      initial=False,
+    )
     refresh()
 
     return 0
@@ -363,14 +397,25 @@ def test_critical_battery_notification(
 
   calls = application.show_notification.call_args_list
 
-  assert len(calls) == (1 if startup else 2)
+  assert len(calls) == (
+    (0 if startup else 1) + int(enabled)
+  )
 
-  assert calls[-1].args == ("battery_low",)
-  assert calls[-1].kwargs["indicator"].critical is True
+  if enabled:
+    assert calls[-1].args == ("battery_low",)
+    assert calls[-1].kwargs["indicator"].critical is True
+
+    assert calls[-1].kwargs["on_click"] == (
+      application.TrayController.return_value.show_panel
+    )
 
   if not startup:
     assert calls[0].args == ("started",)
-    started_notice.close.assert_called_once()
+
+    if enabled:
+      started_notice.close.assert_called_once()
+    else:
+      started_notice.close.assert_not_called()
 
 @pytest.mark.parametrize(
   ("enabled", "previous_id", "selected_id"),
@@ -449,3 +494,197 @@ def test_input_settings_selection(
   else:
     application.save_settings.assert_called_once_with(expected)
     audio.update_settings.assert_called_once_with(expected)
+
+@pytest.mark.parametrize(
+  ("setting", "checked"),
+  [
+    ("notify_windows_startup", True),
+    ("notify_audio_change", False),
+    ("notify_low_battery", False),
+  ],
+)
+@pytest.mark.parametrize("save_error", [False, True])
+def test_notification_settings_selection(
+  monkeypatch,
+  setting,
+  checked,
+  save_error,
+):
+  for name in (
+    "QApplication",
+    "QSystemTrayIcon",
+    "TrayController",
+    "configure_startup",
+    "load_settings",
+    "save_settings",
+    "ArctisDevice",
+    "AudioController",
+    "QTimer",
+    "show_notification",
+  ):
+    monkeypatch.setattr(application, name, Mock())
+
+  monkeypatch.setattr(
+    application,
+    "signal",
+    Mock(SIGINT=application.signal.SIGINT),
+  )
+
+  original = app_settings.AppSettings(
+    restore_output="speakers",
+    auto_input=True,
+    input_device="mic",
+  )
+
+  expected = replace(
+    original,
+    **{setting: checked},
+  )
+
+  application.load_settings.return_value = original
+
+  if save_error:
+    application.save_settings.side_effect = OSError(
+      "Simulated write error"
+    )
+
+  app = application.QApplication.return_value
+  panel = application.TrayController.return_value.panel
+  audio = application.AudioController.return_value
+
+  def simulate_selection():
+    checkbox = getattr(panel, setting)
+
+    callback = (
+      checkbox.clicked.connect.call_args.args[0]
+    )
+
+    callback(checked)
+
+    return 0
+
+  app.exec.side_effect = simulate_selection
+
+  assert application.run_application(
+    SimpleNamespace(debug=True, startup=False),
+    [],
+  ) == 0
+
+  application.save_settings.assert_called_once_with(expected)
+
+  if save_error:
+    audio.update_settings.assert_not_called()
+
+    assert panel.update_notification_settings.call_count == 2
+
+    panel.update_notification_settings.assert_called_with(
+      original
+    )
+
+    panel.show_settings_save_error.assert_called_once()
+
+  else:
+    audio.update_settings.assert_called_once_with(expected)
+
+@pytest.mark.parametrize(
+  (
+    "enabled",
+    "initial",
+    "activated",
+    "output_changed",
+    "input_changed",
+    "expected_key",
+    "expected_microphone",
+  ),
+  [
+    (True, False, True, True, True, "powered_on", True),
+    (True, False, True, True, False, "powered_on", False),
+    (True, False, True, False, True, "powered_on", True),
+    (True, False, False, True, True, "powered_off", True),
+    (True, False, False, True, False, "powered_off", False),
+    (True, True, True, True, True, None, False),
+    (False, False, True, True, True, None, False),
+    (True, False, True, False, False, None, False),
+  ],
+)
+def test_audio_change_notification(
+  monkeypatch,
+  enabled,
+  initial,
+  activated,
+  output_changed,
+  input_changed,
+  expected_key,
+  expected_microphone,
+):
+  for name in (
+    "QApplication",
+    "QSystemTrayIcon",
+    "TrayController",
+    "configure_startup",
+    "load_settings",
+    "ArctisDevice",
+    "AudioController",
+    "QTimer",
+    "show_notification",
+  ):
+    monkeypatch.setattr(application, name, Mock())
+
+  monkeypatch.setattr(
+    application,
+    "signal",
+    Mock(SIGINT=application.signal.SIGINT),
+  )
+
+  application.load_settings.return_value = app_settings.AppSettings(
+    notify_audio_change=enabled,
+  )
+
+  app = application.QApplication.return_value
+  audio = application.AudioController.return_value
+  device = application.ArctisDevice.return_value
+
+  def simulate_events():
+    device.state = SimpleNamespace(
+      dongle_connected=True,
+      headset_on="on" if activated else "off",
+      battery_level=3,
+      battery_status="discharging",
+    )
+
+    callback = audio.add_listener.call_args.args[0]
+
+    callback(
+      audio,
+      "automatic_audio_changed",
+      activated=activated,
+      output_changed=output_changed,
+      input_changed=input_changed,
+      initial=initial,
+    )
+
+    refresh = (
+      application.QTimer.return_value
+      .timeout.connect.call_args_list[0].args[0]
+    )
+
+    refresh()
+
+    return 0
+
+  app.exec.side_effect = simulate_events
+
+  assert application.run_application(
+    SimpleNamespace(debug=False, startup=True),
+    [],
+  ) == 0
+
+  if expected_key is None:
+    application.show_notification.assert_not_called()
+
+  else:
+    application.show_notification.assert_called_once_with(
+      expected_key,
+      on_click=application.TrayController.return_value.show_panel,
+      input_changed=expected_microphone,
+    )

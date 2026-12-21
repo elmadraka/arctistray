@@ -19,6 +19,9 @@ def test_save_and_load_settings(tmp_path):
     restore_output="speakers",
     auto_input=True,
     input_device="microphone",
+    notify_windows_startup=True,
+    notify_audio_change=False,
+    notify_low_battery=False,
   )
 
   save_settings(settings, path)
@@ -28,6 +31,9 @@ def test_save_and_load_settings(tmp_path):
     "restore_output": "speakers",
     "auto_input": True,
     "input_device": "microphone",
+    "notify_windows_startup": True,
+    "notify_audio_change": False,
+    "notify_low_battery": False,
   }
 
   assert not path.with_suffix(".json.tmp").exists()
@@ -61,8 +67,10 @@ def test_invalid_values_use_defaults(tmp_path):
       "restore_output": 123,
       "auto_input": "true",
       "input_device": [],
+      "notify_windows_startup": "true",
+      "notify_audio_change": "false",
+      "notify_low_battery": 0,
     }),
-    encoding="utf-8",
   )
 
   assert load_settings(path) == AppSettings()

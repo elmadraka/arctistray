@@ -67,6 +67,10 @@ TRANSLATIONS = {
     "show_settings": "Mostrar ajustes",
     "hide_settings": "Ocultar ajustes",
     "critical_short": "Crítica",
+    "notifications": "Notificaciones",
+    "notify_windows_startup": "Al iniciarse Windows",
+    "notify_audio_change": "Al cambiar de dispositivo de audio",
+    "notify_low_battery": "Batería baja",
   },
   "en": {
     "charging": "Charging",
@@ -95,6 +99,10 @@ TRANSLATIONS = {
     "show_settings": "Show settings",
     "hide_settings": "Hide settings",
     "critical_short": "Critical",
+    "notifications": "Notifications",
+    "notify_windows_startup": "When Windows starts",
+    "notify_audio_change": "When audio devices change",
+    "notify_low_battery": "Low battery",
   },
 }
 
@@ -105,6 +113,52 @@ def _get_language():
     if QLocale.system().name().lower().startswith("es")
     else "en"
   )
+
+def _create_microphone_pixmap(
+  color,
+  size=24,
+  *,
+  crossed_out=False,
+):
+  pixmap = QPixmap(size, size)
+  pixmap.fill(Qt.GlobalColor.transparent)
+
+  painter = QPainter(pixmap)
+  painter.setRenderHint(
+    QPainter.RenderHint.Antialiasing
+  )
+  painter.scale(size / 24, size / 24)
+
+  pen = QPen(QColor(color), 1.8)
+  pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+  pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+
+  painter.setPen(pen)
+  painter.setBrush(Qt.BrushStyle.NoBrush)
+
+  painter.drawRoundedRect(
+    QRectF(9, 2, 6, 12),
+    3,
+    3,
+  )
+
+  path = QPainterPath()
+  path.moveTo(5, 10)
+  path.lineTo(5, 11)
+  path.cubicTo(5, 15, 8, 18, 12, 18)
+  path.cubicTo(16, 18, 19, 15, 19, 11)
+  path.lineTo(19, 10)
+
+  painter.drawPath(path)
+  painter.drawLine(12, 18, 12, 22)
+  painter.drawLine(8, 22, 16, 22)
+
+  if crossed_out:
+    painter.drawLine(3, 3, 21, 21)
+
+  painter.end()
+
+  return pixmap
 
 def _create_app_icon() -> QIcon:
   pixmap = QPixmap(64, 64)
@@ -264,13 +318,47 @@ def _device_tooltip(indicator, language):
 
   return f"ArctisTray · {detail}"
 
-def show_notification(message_key, *, indicator=None):
-  notification = QWidget(
-    None,
+class NotificationWindow(QWidget):
+  def __init__(self, flags, *, on_click=None):
+    super().__init__(None, flags)
+
+    self._on_click = on_click
+    self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+  def mousePressEvent(self, event):
+    if event.button() == Qt.MouseButton.LeftButton:
+      event.accept()
+      return
+
+    super().mousePressEvent(event)
+
+  def mouseReleaseEvent(self, event):
+    if event.button() == Qt.MouseButton.LeftButton:
+      event.accept()
+
+      callback = self._on_click
+      self.close()
+
+      if callback is not None:
+        callback()
+
+      return
+
+    super().mouseReleaseEvent(event)
+
+def show_notification(
+  message_key,
+  *,
+  indicator=None,
+  on_click=None,
+  input_changed=False,
+):
+  notification = NotificationWindow(
     Qt.WindowType.Tool
     | Qt.WindowType.FramelessWindowHint
     | Qt.WindowType.WindowStaysOnTopHint
     | Qt.WindowType.WindowDoesNotAcceptFocus,
+    on_click=on_click,
   )
 
   notification.setAttribute(
@@ -296,6 +384,10 @@ def show_notification(message_key, *, indicator=None):
   secondary = "#b9bbbf" if dark else "#555555"
 
   card = QFrame()
+
+  card.setAttribute(
+    Qt.WidgetAttribute.WA_TransparentForMouseEvents
+  )
   card.setObjectName("notificationCard")
   card.setMinimumHeight(64)
   card.setStyleSheet(
@@ -331,20 +423,56 @@ def show_notification(message_key, *, indicator=None):
 
   translations = TRANSLATIONS[_get_language()]
 
+  on_color = "#63b88a" if dark else "#25764c"
+
+  message_color = (
+    on_color
+    if message_key == "powered_on"
+    else secondary
+  )
+
+  microphone_visible = (
+    message_key in ("powered_on", "powered_off")
+    and input_changed
+  )
+
   message = QLabel(translations[message_key])
-  message.setStyleSheet(f"color: {secondary};")
+  message.setStyleSheet(f"color: {message_color};")
   message.setWordWrap(False)
 
-  message.setMinimumWidth(
-    max(
-      message.fontMetrics().horizontalAdvance(translations[key])
-      for key in ("started", "already_running", "battery_low")
-    )
+  minimum_width = max(
+    message.fontMetrics().horizontalAdvance(translations[key])
+    for key in ("started", "already_running", "battery_low")
   )
+
+  microphone_size = 24
+
+  if microphone_visible:
+    minimum_width -= microphone_size + row.spacing()
+
+  message.setMinimumWidth(max(0, minimum_width))
 
   content.addWidget(title)
   content.addWidget(message)
   row.addLayout(content, 1)
+
+  if microphone_visible:
+    microphone = QLabel()
+    microphone.setObjectName("notificationMicrophone")
+    microphone.setFixedSize(microphone_size, microphone_size)
+    microphone.setPixmap(
+      _create_microphone_pixmap(
+        message_color,
+        microphone_size,
+        crossed_out=message_key == "powered_off",
+      )
+    )
+    
+    row.addWidget(
+      microphone,
+      0,
+      Qt.AlignmentFlag.AlignVCenter,
+    )
 
   layout = QVBoxLayout(notification)
   layout.setContentsMargins(0, 0, 0, 0)
@@ -475,6 +603,27 @@ class TrayPanel(QWidget):
   def _tr(self, key):
     return self.translations[key]
 
+  def _set_notifications_expanded(self, expanded):
+    self.notifications_container.setVisible(expanded)
+
+    self.settings_container.layout().activate()
+    self.card.layout().activate()
+    self.layout().activate()
+    self.adjustSize()
+
+  def update_notification_settings(self, settings):
+    self.notify_windows_startup.setChecked(
+      settings.notify_windows_startup
+    )
+
+    self.notify_audio_change.setChecked(
+      settings.notify_audio_change
+    )
+
+    self.notify_low_battery.setChecked(
+      settings.notify_low_battery
+    )
+
   def _quit_application(self):
     QApplication.quit()
 
@@ -585,6 +734,9 @@ class TrayPanel(QWidget):
     self.mixdial_slider.update()
 
   def _set_settings_expanded(self, expanded):
+    if not expanded:
+      self.notifications_button.setChecked(False)
+
     self.settings_container.setVisible(expanded)
     self.exit_button.setVisible(expanded)
 
@@ -902,6 +1054,61 @@ class TrayPanel(QWidget):
     self.startup = QCheckBox(self._tr("startup"))
     audio_layout.addWidget(self.startup)
 
+    self.notifications_button = QToolButton()
+    self.notifications_button.setCheckable(True)
+    self.notifications_button.setText(
+      self._tr("notifications")
+    )
+    self.notifications_button.setToolButtonStyle(
+      Qt.ToolButtonStyle.ToolButtonTextOnly
+    )
+
+    notifications_header = QHBoxLayout()
+    notifications_header.setContentsMargins(0, 0, 0, 0)
+    notifications_header.addStretch()
+    notifications_header.addWidget(
+      self.notifications_button
+    )
+
+    audio_layout.addLayout(notifications_header)
+
+    self.notifications_container = QWidget()
+
+    notifications_layout = QVBoxLayout(
+      self.notifications_container
+    )
+    notifications_layout.setContentsMargins(14, 0, 0, 0)
+    notifications_layout.setSpacing(6)
+
+    self.notify_windows_startup = QCheckBox(
+      self._tr("notify_windows_startup")
+    )
+
+    self.notify_audio_change = QCheckBox(
+      self._tr("notify_audio_change")
+    )
+
+    self.notify_low_battery = QCheckBox(
+      self._tr("notify_low_battery")
+    )
+
+    notifications_layout.addWidget(
+      self.notify_windows_startup
+    )
+    notifications_layout.addWidget(
+      self.notify_audio_change
+    )
+    notifications_layout.addWidget(
+      self.notify_low_battery
+    )
+
+    audio_layout.addWidget(self.notifications_container)
+    self.notifications_container.hide()
+
+    self.notifications_button.toggled.connect(
+      self._set_notifications_expanded
+    )
+
     audio_layout.addWidget(self._separator())
 
     layout.addWidget(self.settings_container)
@@ -1114,7 +1321,7 @@ class TrayController:
     self.tray.show()
 
     if show_panel:
-      self._show_panel()
+      self.show_panel()
 
     if hasattr(app, "paletteChanged"):
       app.paletteChanged.connect(self._on_palette_changed)
@@ -1177,19 +1384,24 @@ class TrayController:
     self.panel.set_indicator_icon(icon)
 
   def _on_tray_activated(self, reason):
-    if reason in (
-      QSystemTrayIcon.ActivationReason.Trigger,
-      QSystemTrayIcon.ActivationReason.Context,
+    if reason == QSystemTrayIcon.ActivationReason.Trigger:
+      self.toggle_panel(expanded=False)
+
+    elif reason == QSystemTrayIcon.ActivationReason.Context:
+      self.toggle_panel(expanded=True)
+
+  def toggle_panel(self, *, expanded=False):
+    if (
+      self.panel.isVisible()
+      and self.panel.settings_button.isChecked() == expanded
     ):
-      self.toggle_panel()
-
-  def toggle_panel(self):
-    if self.panel.isVisible():
       self.panel.hide()
-    else:
-      self._show_panel()
+      return
 
-  def _show_panel(self):
+    self.show_panel(expanded=expanded)
+
+  def show_panel(self, *, expanded=False):
+    self.panel.settings_button.setChecked(expanded)
     self.panel.adjustSize()
     self._position_panel()
     self.panel.show()
