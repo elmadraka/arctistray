@@ -53,6 +53,7 @@ class HIDWorker(Thread):
     self._stop_event = Event()
     self._polling_condition = Condition()
 
+    self._startup_polling_until = None
     self._fast_polling_interval = None
     self._fast_polling_until = None
 
@@ -107,10 +108,23 @@ class HIDWorker(Thread):
 
     with self._polling_condition:
       interval = normal_interval
+      now = time.monotonic()
+
+      if self._startup_polling_until is not None:
+        if now < self._startup_polling_until:
+          interval = min(
+            interval,
+            polling_config["startup_interval"],
+          )
+        else:
+          self._startup_polling_until = None
 
       if self._fast_polling_until is not None:
-        if time.monotonic() < self._fast_polling_until:
-          interval = self._fast_polling_interval
+        if now < self._fast_polling_until:
+          interval = min(
+            interval,
+            self._fast_polling_interval,
+          )
         else:
           self._fast_polling_interval = None
           self._fast_polling_until = None
@@ -274,6 +288,17 @@ class HIDWorker(Thread):
     self._initialize_transport()
 
     initial_payload = self._initialize_communication()
+
+    if self.interface_config.mode == "polling":
+      polling = self.interface_config.config["polling"]
+      timeout = polling.get("startup_timeout")
+
+      if timeout is not None:
+        with self._polling_condition:
+          self._startup_polling_until = (
+            time.monotonic() + timeout
+          )
+
     self._send_ready(initial_payload)
 
     if self._stop_event.is_set():

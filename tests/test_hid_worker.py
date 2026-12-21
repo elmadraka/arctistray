@@ -25,7 +25,7 @@ def worker(config):
 
 class TestAdaptivePolling:
   def test_normal_polling_interval(self, worker):
-    assert worker._get_polling_interval() == 300
+    assert worker._get_polling_interval() == 10
 
   def test_start_fast_polling(self, worker, monkeypatch):
     monkeypatch.setattr(
@@ -59,7 +59,7 @@ class TestAdaptivePolling:
 
     assert worker._fast_polling_interval is None
     assert worker._fast_polling_until == 0.0
-    assert worker._get_polling_interval() == 300
+    assert worker._get_polling_interval() == 10
 
   def test_stop_fast_polling_wakes_polling_condition(
     self,
@@ -118,7 +118,7 @@ class TestAdaptivePolling:
 
     current_time[0] = 130.0
 
-    assert worker._get_polling_interval() == 300
+    assert worker._get_polling_interval() == 10
     assert worker._fast_polling_interval is None
     assert worker._fast_polling_until is None
 
@@ -158,7 +158,7 @@ class TestAdaptivePolling:
 
     current_time[0] = 140.0
 
-    assert worker._get_polling_interval() == 300
+    assert worker._get_polling_interval() == 10
 
   @pytest.mark.parametrize(
     ("interval", "duration"),
@@ -235,6 +235,70 @@ class TestAdaptivePolling:
     assert worker._fast_polling_interval is None
     assert worker._fast_polling_until is None
 
+  def test_startup_and_transition_polling_are_independent(
+    self,
+    worker,
+    monkeypatch,
+  ):
+    clock = [100.0]
+
+    monkeypatch.setattr(
+      hid_worker.time,
+      "monotonic",
+      lambda: clock[0],
+    )
+
+    monkeypatch.setattr(
+      worker,
+      "_initialize_parser",
+      lambda: None,
+    )
+
+    monkeypatch.setattr(
+      worker,
+      "_initialize_transport",
+      lambda: None,
+    )
+
+    monkeypatch.setattr(
+      worker,
+      "_initialize_communication",
+      lambda: {"status": {"headset": "off"}},
+    )
+
+    monkeypatch.setattr(
+      worker,
+      "_run_polling",
+      lambda: None,
+    )
+
+    worker._run()
+
+    assert worker._startup_polling_until == 130.0
+    assert worker._get_polling_interval() == 0.5
+
+    clock[0] = 105.0
+
+    worker.start_fast_polling(0.25, 30)
+
+    assert worker._get_polling_interval() == 0.25
+
+    worker.stop_fast_polling()
+
+    assert worker._get_polling_interval() == 0.5
+
+    clock[0] = 120.0
+
+    worker.start_fast_polling(0.25, 30)
+
+    clock[0] = 130.0
+
+    assert worker._get_polling_interval() == 0.25
+    assert worker._startup_polling_until is None
+
+    clock[0] = 150.0
+
+    assert worker._get_polling_interval() == 10
 
 # END TestAdaptivePolling
 
@@ -252,7 +316,9 @@ class TestPollingLifecycle:
         return b"\x00"
 
     worker._transport = FakeTransport()
-    worker._last_command_at = time.monotonic() - 300
+    worker._last_command_at = (
+      time.monotonic() - worker._get_polling_interval()
+    )
 
     worker._process_report = lambda report: None
 
@@ -313,7 +379,7 @@ class TestPollingLifecycle:
 
     assert new_worker._fast_polling_interval is None
     assert new_worker._fast_polling_until is None
-    assert new_worker._get_polling_interval() == 300
+    assert new_worker._get_polling_interval() == 10
 
 # END TestPollingLifecycle
 

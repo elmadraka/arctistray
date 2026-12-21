@@ -230,9 +230,14 @@ class TestProfileValidation:
 
   @pytest.mark.parametrize(
     "missing_key",
-    ["transition_interval", "transition_timeout"],
+    [
+      "transition_interval",
+      "transition_timeout",
+      "startup_interval",
+      "startup_timeout",
+    ],
   )
-  def test_transition_parameters_must_be_provided_together(
+  def test_polling_parameters_must_be_provided_together(
     self,
     profile_data,
     missing_key,

@@ -355,6 +355,8 @@ def _validate_polling_config(data, path):
     optional={
       "transition_interval",
       "transition_timeout",
+      "startup_interval",
+      "startup_timeout",
     },
   )
 
@@ -364,28 +366,25 @@ def _validate_polling_config(data, path):
     minimum=0.001,
   )
 
-  if ("transition_interval" in data) != ("transition_timeout" in data):
-    raise ValueError(
-      f"{path}.transition_interval and transition_timeout "
-      "must be provided together"
-    )
+  timings = {}
 
-  transition_interval = None
-  transition_timeout = None
+  for prefix in ("transition", "startup"):
+    interval_key = f"{prefix}_interval"
+    timeout_key = f"{prefix}_timeout"
 
-  if "transition_interval" in data:
-    transition_interval = _require_number(
-      data["transition_interval"],
-      f"{path}.transition_interval",
-      minimum=0.001,
-    )
+    if (interval_key in data) != (timeout_key in data):
+      raise ValueError(
+        f"{path}.{interval_key} and {timeout_key} "
+        "must be provided together"
+      )
 
-  if "transition_timeout" in data:
-    transition_timeout = _require_number(
-      data["transition_timeout"],
-      f"{path}.transition_timeout",
-      minimum=0.001,
-    )
+    for key in (interval_key, timeout_key):
+      if key in data:
+        timings[key] = _require_number(
+          data[key],
+          f"{path}.{key}",
+          minimum=0.001,
+        )
 
   commands_data = _require_mapping(
     data["commands"],
@@ -444,13 +443,8 @@ def _validate_polling_config(data, path):
   polling_config = {
     "refresh_interval": refresh_interval,
     "commands": commands,
+    **timings,
   }
-
-  if transition_interval is not None:
-    polling_config["transition_interval"] = transition_interval
-
-  if transition_timeout is not None:
-    polling_config["transition_timeout"] = transition_timeout
 
   return _freeze_value(polling_config)
 

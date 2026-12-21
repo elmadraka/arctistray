@@ -24,7 +24,9 @@ device:
         #endpoint_in: 0x84
 
         polling:
-          refresh_interval: 300
+          refresh_interval: 10
+          startup_interval: 0.5
+          startup_timeout: 30
           transition_interval: 0.5
           transition_timeout: 30
           commands:

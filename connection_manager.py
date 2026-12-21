@@ -329,6 +329,8 @@ class HidDeviceNotifications:
 
 
 class ConnectionManager:
+  _IF5_POWER_GRACE = 5.0
+
   def __init__(self, config, message_queue):
     self._config = config
     self._reconnect_interval = config.hid.reconnect_interval
@@ -346,6 +348,8 @@ class ConnectionManager:
     self._dongle_connected = False
     self._headset_usb_connected = False
     self._headset_on = None
+    self._if5_power_deadline = None
+    self._if5_power_missing = False
     self._fast_polling_active = False
     self._last_published_device_status = None
 
@@ -873,7 +877,7 @@ class ConnectionManager:
     self._headset_usb_connected = connected
     self._update_fast_polling()
 
-  def _observe_headset_power(self, payload):
+  def _observe_headset_power(self, payload, interface_id=5):
     if not isinstance(payload, Mapping):
       return
 
@@ -887,8 +891,53 @@ class ConnectionManager:
     if headset_on not in ("on", "off"):
       return
 
+    if self._dongle_connected and 5 in self._interfaces:
+      if interface_id == 5:
+        self._if5_power_deadline = None
+
+        if self._if5_power_missing:
+          logger.debug("IF5 power notifications recovered.")
+          self._if5_power_missing = False
+
+      elif (
+        interface_id == 3
+        and self._headset_on is not None
+        and self._headset_on != headset_on
+        and self._if5_power_deadline is None
+        and not self._if5_power_missing
+      ):
+        self._if5_power_deadline = (
+          time.monotonic() + self._IF5_POWER_GRACE
+        )
+
     self._headset_on = headset_on
     self._update_fast_polling()
+
+  def _check_if5_power_notification(self, now):
+    if (
+      self._if5_power_deadline is None
+      or now < self._if5_power_deadline
+    ):
+      return
+
+    self._if5_power_deadline = None
+    self._if5_power_missing = True
+
+    logger.warning(
+      "IF3 detected a headset power change without "
+      "a corresponding IF5 power notification."
+    )
+
+    if (
+      self._dongle_connected
+      and not self._stop_requested.is_set()
+    ):
+      self._request_worker_restart(5)
+      
+  def _reset_if5_power_monitor(self):
+    self._headset_on = None
+    self._if5_power_deadline = None
+    self._if5_power_missing = False
 
   def _observe_headset_usb(self, payload):
     if not isinstance(payload, Mapping):
@@ -954,6 +1003,7 @@ class ConnectionManager:
     )
 
     if not discovery.dongle_connected:
+      self._reset_if5_power_monitor()
       self._stop_pnp_worker()
 
       for runtime in self._interfaces.values():
@@ -1044,6 +1094,50 @@ class ConnectionManager:
     self._publish_device_status()
     self._publish_state()
 
+  def _process_worker_payload(self, message):
+    if not message.payload:
+      return
+
+    if message.interface_id in (3, 5):
+      self._observe_headset_power(
+        message.payload,
+        message.interface_id,
+      )
+
+    if message.interface_id == 5:
+      self._observe_headset_usb(message.payload)
+
+    self._device_message_queue.put(message.payload)
+
+  def _request_worker_restart(self, interface_id):
+    runtime = self._interfaces.get(interface_id)
+
+    if (
+      runtime is None
+      or runtime.worker is None
+      or runtime.worker_closing
+    ):
+      return
+
+    runtime.status = "restarting"
+    runtime.worker_closing = True
+
+    logger.debug(
+      "Requesting restart of HID worker %s for interface %s.",
+      runtime.worker.worker_id,
+      interface_id,
+    )
+
+    try:
+      runtime.worker.stop()
+
+    except Exception:
+      logger.exception(
+        "Failed to stop HID worker %s for interface %s.",
+        runtime.worker.worker_id,
+        interface_id,
+      )
+
   def _handle_worker_message(self, message: WorkerMessage):
     runtime = self._interfaces.get(message.interface_id)
 
@@ -1060,24 +1154,14 @@ class ConnectionManager:
       if runtime.worker_closing:
         return
 
-      if message.interface_id == 5:
-        self._observe_headset_power(message.payload)
-        self._observe_headset_usb(message.payload)
-
-      if message.payload:
-        self._device_message_queue.put(message.payload)
+      self._process_worker_payload(message)
       return
 
     if message.message_type == WorkerMessageType.READY:
       if runtime.worker_closing:
         return
 
-      if message.payload:
-        if message.interface_id == 5:
-          self._observe_headset_power(message.payload)
-          self._observe_headset_usb(message.payload)
-
-        self._device_message_queue.put(message.payload)
+      self._process_worker_payload(message)
 
       if runtime.status == "waiting":
         runtime.status = "available"
@@ -1092,17 +1176,7 @@ class ConnectionManager:
       if runtime.worker_closing:
         return
 
-      runtime.status = "restarting"
-      runtime.worker_closing = True
-
-      try:
-        runtime.worker.stop()
-
-      except Exception:
-        logger.exception(
-          "Failed to stop HID worker %s after an error.",
-          runtime.worker.worker_id,
-        )
+      self._request_worker_restart(message.interface_id)
 
       logger.error(
         "HID worker %s failed on interface %s: %s",
@@ -1254,6 +1328,9 @@ class ConnectionManager:
     if self._pnp.next_retry_at is not None:
       retry_times.append(self._pnp.next_retry_at)
 
+    if self._if5_power_deadline is not None:
+      retry_times.append(self._if5_power_deadline)
+
     if not retry_times:
       return None
 
@@ -1261,6 +1338,8 @@ class ConnectionManager:
 
   def _process_due_retries(self):
     now = time.monotonic()
+
+    self._check_if5_power_notification(now)
 
     due_interfaces = [
       interface_id

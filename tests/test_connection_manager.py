@@ -1983,6 +1983,48 @@ class TestWorkerMessageHeadsetPower:
     assert device_queue.get_nowait() == changed_payload
     assert if3_worker.fast_polling_calls == [(0.5, 30.0)]
 
+  @pytest.mark.parametrize("interface_id", [3, 5])
+  @pytest.mark.parametrize(
+    "message_type",
+    [
+      connection_manager.WorkerMessageType.READY,
+      connection_manager.WorkerMessageType.MESSAGE,
+    ],
+  )
+  def test_headset_power_observed_from_both_interfaces(
+    self,
+    config,
+    monkeypatch,
+    interface_id,
+    message_type,
+  ):
+    manager, if3_worker, if5_worker = (
+      self.make_manager_with_workers(config, monkeypatch)
+    )
+
+    manager._headset_usb_connected = True
+
+    worker = if3_worker if interface_id == 3 else if5_worker
+
+    payload = {
+      "status": {
+        "headset": "on",
+      },
+    }
+
+    manager._handle_worker_message(
+      connection_manager.WorkerMessage(
+        worker_id=worker.worker_id,
+        interface_id=interface_id,
+        message_type=message_type,
+        payload=payload,
+      )
+    )
+
+    assert manager._headset_on == "on"
+    assert manager._device_message_queue.get_nowait() == payload
+    assert if3_worker.fast_polling_calls == [(0.5, 30.0)]
+
 # END TestWorkerMessageHeadsetPower
 
 class TestRetries:
@@ -4963,3 +5005,299 @@ class TestHidDeviceNotifications:
     assert result == connection_manager.CR_SUCCESS
     assert events.get_nowait().event_type == expected_event
     assert events.empty()
+
+class TestIF5PowerMonitoring:
+  @pytest.fixture
+  def monitor(self, config, monkeypatch):
+    manager = make_manager(config)
+    manager._dongle_connected = True
+
+    clock = [100.0]
+
+    monkeypatch.setattr(
+      connection_manager.time,
+      "monotonic",
+      lambda: clock[0],
+    )
+
+    return manager, clock
+
+  def observe(self, manager, interface_id, state):
+    manager._observe_headset_power(
+      {"status": {"headset": state}},
+      interface_id,
+    )
+
+  def test_initial_if3_state_does_not_require_notification(
+    self,
+    monitor,
+  ):
+    manager, clock = monitor
+
+    self.observe(manager, 3, "on")
+
+    assert manager._if5_power_deadline is None
+    assert manager._if5_power_missing is False
+
+  def test_if5_notifies_before_if3(self, monitor):
+    manager, clock = monitor
+
+    self.observe(manager, 3, "off")
+    self.observe(manager, 5, "on")
+    self.observe(manager, 3, "on")
+
+    assert manager._if5_power_deadline is None
+    assert manager._if5_power_missing is False
+
+  def test_if5_notifies_after_if3(self, monitor):
+    manager, clock = monitor
+
+    self.observe(manager, 3, "off")
+    self.observe(manager, 3, "on")
+
+    assert manager._if5_power_deadline == 105.0
+
+    clock[0] = 102.0
+    self.observe(manager, 5, "on")
+
+    assert manager._if5_power_deadline is None
+    assert manager._if5_power_missing is False
+
+  def test_repeated_if3_reports_do_not_extend_deadline(
+    self,
+    monitor,
+  ):
+    manager, clock = monitor
+
+    self.observe(manager, 3, "off")
+    self.observe(manager, 3, "on")
+
+    clock[0] = 103.0
+    self.observe(manager, 3, "on")
+
+    assert manager._if5_power_deadline == 105.0
+    assert manager._get_next_retry_timeout() == 2.0
+
+  def test_missing_if5_notification_is_detected(
+    self,
+    monitor,
+    monkeypatch,
+  ):
+    manager, clock = monitor
+
+    def unexpected_discovery():
+      pytest.fail("Supervision must not enumerate devices")
+
+    monkeypatch.setattr(
+      manager,
+      "_discover_devices",
+      unexpected_discovery,
+    )
+
+    self.observe(manager, 3, "off")
+    self.observe(manager, 3, "on")
+
+    clock[0] = 104.0
+    manager._process_due_retries()
+
+    assert manager._if5_power_missing is False
+
+    clock[0] = 105.0
+    manager._process_due_retries()
+
+    assert manager._if5_power_missing is True
+    assert manager._if5_power_deadline is None
+
+  def test_if5_notification_recovers_monitor(self, monitor):
+    manager, clock = monitor
+
+    self.observe(manager, 3, "off")
+    self.observe(manager, 3, "on")
+
+    clock[0] = 105.0
+    manager._process_due_retries()
+
+    assert manager._if5_power_missing is True
+
+    self.observe(manager, 5, "on")
+
+    assert manager._if5_power_missing is False
+
+  def test_invalid_if5_power_does_not_cancel_deadline(
+    self,
+    monitor,
+  ):
+    manager, clock = monitor
+
+    self.observe(manager, 3, "off")
+    self.observe(manager, 3, "on")
+    self.observe(manager, 5, "unknown")
+
+    assert manager._if5_power_deadline == 105.0
+
+  def test_reset_clears_monitor(self, monitor):
+    manager, clock = monitor
+
+    manager._headset_on = "on"
+    manager._if5_power_deadline = 105.0
+    manager._if5_power_missing = True
+
+    manager._reset_if5_power_monitor()
+
+    assert manager._headset_on is None
+    assert manager._if5_power_deadline is None
+    assert manager._if5_power_missing is False
+
+  def test_missing_notification_restarts_only_if5(
+    self,
+    monitor,
+    config,
+    monkeypatch,
+  ):
+    manager, clock = monitor
+
+    monkeypatch.setattr(
+      connection_manager,
+      "HIDWorker",
+      FakeWorker,
+    )
+
+    manager._start_worker(3, b"interface-3")
+    manager._start_worker(5, b"interface-5")
+
+    if3_worker = manager._interfaces[3].worker
+    runtime = manager._interfaces[5]
+    old_worker = runtime.worker
+
+    self.observe(manager, 3, "off")
+    self.observe(manager, 3, "on")
+
+    clock[0] = 105.0
+    manager._process_due_retries()
+
+    assert old_worker.stopped is True
+    assert runtime.worker_closing is True
+    assert runtime.status == "restarting"
+    assert if3_worker.stopped is False
+
+    manager._handle_worker_message(
+      connection_manager.WorkerMessage(
+        worker_id=old_worker.worker_id,
+        interface_id=5,
+        message_type=connection_manager.WorkerMessageType.TERMINATED,
+      )
+    )
+
+    assert old_worker.joined is True
+    assert runtime.worker is None
+
+    monkeypatch.setattr(
+      manager,
+      "_discover_devices",
+      lambda: make_discovery(
+        config,
+        {
+          3: b"interface-3",
+          5: b"interface-5",
+        },
+      ),
+    )
+
+    clock[0] += config.hid.reconnect_interval
+    manager._process_due_retries()
+
+    assert runtime.worker is not None
+    assert runtime.worker is not old_worker
+    assert runtime.worker.started is True
+    assert manager._interfaces[3].worker is if3_worker
+    assert manager._if5_power_missing is True
+
+    new_worker = runtime.worker
+
+    manager._handle_worker_message(
+      connection_manager.WorkerMessage(
+        worker_id=new_worker.worker_id,
+        interface_id=5,
+        message_type=connection_manager.WorkerMessageType.READY,
+      )
+    )
+
+    assert manager._if5_power_missing is True
+
+    self.observe(manager, 3, "off")
+
+    clock[0] += 30.0
+    manager._process_due_retries()
+
+    assert new_worker.stopped is False
+    assert runtime.worker is new_worker
+
+    self.observe(manager, 5, "off")
+
+    assert manager._if5_power_missing is False
+
+  def test_valid_notification_prevents_restart(
+    self,
+    monitor,
+    monkeypatch,
+  ):
+    manager, clock = monitor
+
+    monkeypatch.setattr(
+      connection_manager,
+      "HIDWorker",
+      FakeWorker,
+    )
+
+    manager._start_worker(5, b"interface-5")
+
+    runtime = manager._interfaces[5]
+
+    self.observe(manager, 3, "off")
+    self.observe(manager, 3, "on")
+
+    clock[0] = 102.0
+    self.observe(manager, 5, "on")
+
+    clock[0] = 105.0
+    manager._process_due_retries()
+
+    assert runtime.worker.stopped is False
+    assert runtime.worker_closing is False
+    assert manager._if5_power_missing is False
+
+  def test_closing_worker_is_not_stopped_again(
+    self,
+    monitor,
+    monkeypatch,
+  ):
+    manager, clock = monitor
+
+    monkeypatch.setattr(
+      connection_manager,
+      "HIDWorker",
+      FakeWorker,
+    )
+
+    manager._start_worker(5, b"interface-5")
+
+    runtime = manager._interfaces[5]
+    runtime.worker_closing = True
+
+    def unexpected_stop():
+      pytest.fail("Worker is already closing")
+
+    monkeypatch.setattr(
+      runtime.worker,
+      "stop",
+      unexpected_stop,
+    )
+
+    self.observe(manager, 3, "off")
+    self.observe(manager, 3, "on")
+
+    clock[0] = 105.0
+    manager._process_due_retries()
+
+    assert runtime.worker_closing is True
+    assert manager._if5_power_missing is True
