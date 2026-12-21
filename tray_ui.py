@@ -1156,7 +1156,7 @@ class TrayPanel(QWidget):
 
     footer.addWidget(left_container)
 
-    self.version = QLabel("v1.2.1")
+    self.version = QLabel("v1.3.0")
     self.version.setAlignment(
       Qt.AlignmentFlag.AlignCenter
     )
