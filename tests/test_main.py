@@ -684,3 +684,122 @@ def test_audio_change_notification(
       on_click=application.TrayController.return_value.show_panel,
       input_changed=expected_microphone,
     )
+
+@pytest.mark.parametrize(
+  ("connected", "power"),
+  [
+    (True, "off"),
+    (False, None),
+  ],
+)
+def test_battery_estimate_persistence(
+  monkeypatch,
+  connected,
+  power,
+):
+  from arctis_device import DeviceState
+  from dataclasses import replace
+
+  for name in (
+    "QApplication",
+    "QSystemTrayIcon",
+    "TrayController",
+    "configure_startup",
+    "load_settings",
+    "save_settings",
+    "ArctisDevice",
+    "AudioController",
+    "QTimer",
+    "show_notification",
+  ):
+    monkeypatch.setattr(application, name, Mock())
+
+  monkeypatch.setattr(
+    application,
+    "signal",
+    Mock(SIGINT=application.signal.SIGINT),
+  )
+
+  original = app_settings.AppSettings(
+    restore_output="speakers",
+    battery_estimated_percent=68.25,
+    battery_autonomy_hours=28.5,
+  )
+
+  application.load_settings.return_value = original
+
+  app = application.QApplication.return_value
+  device = application.ArctisDevice.return_value
+
+  def simulate_events():
+    arguments = application.ArctisDevice.call_args.kwargs
+
+    assert arguments["battery_estimated_percent"] == 68.25
+    assert arguments["battery_autonomy_hours"] == 28.5
+
+    callback = arguments["on_event"]
+
+    refresh = (
+      application.QTimer.return_value
+      .timeout.connect.call_args_list[0].args[0]
+    )
+
+    device.state = DeviceState(
+      dongle_connected=True,
+      headset_on="on",
+      battery_level=3,
+      battery_status="discharging",
+      battery_estimated_percent=66.5,
+      battery_autonomy_hours=28.5,
+    )
+
+    callback(SimpleNamespace(state=device.state))
+    refresh()
+
+    application.save_settings.assert_not_called()
+
+    device.state = replace(
+      device.state,
+      dongle_connected=connected,
+      headset_on=power,
+      battery_status=None,
+    )
+
+    callback(SimpleNamespace(state=device.state))
+    callback(SimpleNamespace(state=device.state))
+    refresh()
+
+    application.save_settings.assert_called_once_with(
+      replace(
+        original,
+        battery_estimated_percent=66.5,
+      )
+    )
+
+    device.state = replace(
+      device.state,
+      dongle_connected=True,
+      headset_on="on",
+      battery_estimated_percent=64.0,
+    )
+
+    stop = app.aboutToQuit.connect.call_args.args[0]
+    stop()
+
+    assert application.save_settings.call_count == 2
+
+    application.save_settings.assert_called_with(
+      replace(
+        original,
+        battery_estimated_percent=64.0,
+      )
+    )
+
+    return 0
+
+  app.exec.side_effect = simulate_events
+
+  assert application.run_application(
+    SimpleNamespace(debug=True, startup=False),
+    [],
+  ) == 0

@@ -1,6 +1,7 @@
 import json
 import logging
 import sys
+import math
 
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -17,6 +18,8 @@ class AppSettings:
   notify_windows_startup: bool = False
   notify_audio_change: bool = True
   notify_low_battery: bool = True
+  battery_estimated_percent: float | None = None
+  battery_autonomy_hours: float | None = None  
 
 def portable_path(suffix):
   if getattr(sys, "frozen", False):
@@ -32,6 +35,31 @@ def _endpoint_id(value):
 
   return None
 
+def _positive_number(value):
+  if (
+    isinstance(value, bool)
+    or not isinstance(value, (int, float))
+  ):
+    return None
+
+  try:
+    value = float(value)
+  except OverflowError:
+    return None
+
+  if not math.isfinite(value) or value <= 0:
+    return None
+
+  return value
+
+
+def _battery_percent(value):
+  value = _positive_number(value)
+
+  if value is None or not 1 <= value <= 100:
+    return None
+
+  return value
 
 def load_settings(path=None):
   path = Path(path) if path is not None else portable_path("_settings.json")
@@ -60,6 +88,12 @@ def load_settings(path=None):
     ),
     notify_low_battery=(
       data.get("notify_low_battery") is not False
+    ),
+    battery_estimated_percent=_battery_percent(
+      data.get("battery_estimated_percent")
+    ),
+    battery_autonomy_hours=_positive_number(
+      data.get("battery_autonomy_hours")
     ),
   )
 

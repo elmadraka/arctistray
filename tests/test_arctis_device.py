@@ -58,6 +58,7 @@ def create_device(state=None, on_event=None):
   device._pending_mixdial = {}
   device._mixdial_debounce = 0.1
   device._reported_battery_status = None
+  device._battery_estimator = None
   return device
 
 # ============================================================
@@ -1438,6 +1439,8 @@ class TestIntegration:
         battery_status="charging",
         mixdial_game=75,
         mixdial_chat=25,
+        battery_estimated_percent=75.0,
+        battery_autonomy_hours=30.0,
       )
 
       assert [
@@ -1448,6 +1451,7 @@ class TestIntegration:
         "headset_power_changed",
         "battery_changed",
         "battery_status_changed",
+        "battery_estimate_changed",
         "mixdial_changed",
       ]
 
@@ -1608,6 +1612,8 @@ class TestIntegration:
         battery_status="charging",
         mixdial_game=None,
         mixdial_chat=None,
+        battery_estimated_percent=75.0,
+        battery_autonomy_hours=30.0,
       )
 
       assert [
@@ -1620,6 +1626,7 @@ class TestIntegration:
         "battery_status_changed",
         "battery_changed",
         "battery_status_changed",
+        "battery_estimate_changed",
       ]
 
       assert all(
@@ -2009,6 +2016,7 @@ class TestIntegration:
         lambda: device.state == arctis_device.DeviceState(
           dongle_connected=False,
           usb_connected=False,
+          battery_autonomy_hours=30.0,
         )
       )
 
@@ -2067,3 +2075,50 @@ class TestIntegration:
       device.stop()
 
 # END TestIntegration
+def test_battery_estimate_uses_fresh_readings(monkeypatch):
+  clock = [0.0]
+
+  monkeypatch.setattr(
+    arctis_device.time,
+    "monotonic",
+    lambda: clock[0],
+  )
+
+  device = create_device(
+    state=arctis_device.DeviceState(
+      dongle_connected=True,
+      headset_on="on",
+      battery_level=3,
+      battery_status="discharging",
+    )
+  )
+
+  device._battery_estimator = arctis_device.BatteryEstimator(
+    30,
+    60,
+  )
+
+  device._process_message({
+    "status": {"battery_level": 3},
+  })
+
+  assert device.state.battery_estimated_percent == 60
+
+  clock[0] = 10
+
+  device._process_message({
+    "status": {"headset": "on"},
+  })
+
+  assert device.state.battery_estimated_percent == 60
+
+  device._process_message({
+    "status": {"battery_level": 3},
+  })
+
+  assert device.state.battery_estimated_percent == pytest.approx(
+    60 - 10 / 1080
+  )
+
+  assert device.state.battery_level == 3
+  assert device.state.battery_autonomy_hours == 30

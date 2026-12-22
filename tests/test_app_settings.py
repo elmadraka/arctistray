@@ -34,6 +34,8 @@ def test_save_and_load_settings(tmp_path):
     "notify_windows_startup": True,
     "notify_audio_change": False,
     "notify_low_battery": False,
+    "battery_estimated_percent": None,
+    "battery_autonomy_hours": None,
   }
 
   assert not path.with_suffix(".json.tmp").exists()
@@ -42,6 +44,58 @@ def test_save_and_load_settings(tmp_path):
 
   assert load_settings(path) == AppSettings()
 
+def test_save_and_load_battery_estimate(tmp_path):
+  path = tmp_path / "settings.json"
+
+  settings = AppSettings(
+    restore_output="speakers",
+    battery_estimated_percent=68.25,
+    battery_autonomy_hours=28.5,
+  )
+
+  save_settings(settings, path)
+
+  assert load_settings(path) == settings
+
+
+@pytest.mark.parametrize(
+  "value",
+  [0, -1, "50", True, float("nan"), float("inf")],
+)
+def test_invalid_battery_settings(tmp_path, value):
+  path = tmp_path / "settings.json"
+
+  path.write_text(
+    json.dumps({
+      "restore_output": "speakers",
+      "battery_estimated_percent": value,
+      "battery_autonomy_hours": value,
+    }),
+    encoding="utf-8",
+  )
+
+  settings = load_settings(path)
+
+  assert settings.restore_output == "speakers"
+  assert settings.battery_estimated_percent is None
+  assert settings.battery_autonomy_hours is None
+
+
+def test_rejects_battery_percentage_above_100(tmp_path):
+  path = tmp_path / "settings.json"
+
+  path.write_text(
+    json.dumps({
+      "battery_estimated_percent": 101,
+      "battery_autonomy_hours": 30,
+    }),
+    encoding="utf-8",
+  )
+
+  settings = load_settings(path)
+
+  assert settings.battery_estimated_percent is None
+  assert settings.battery_autonomy_hours == 30
 
 def test_partial_settings_preserve_valid_values(tmp_path):
   path = tmp_path / "settings.json"

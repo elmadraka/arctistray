@@ -14,13 +14,17 @@ class DeviceIndicator:
   color: str
   battery_level: int | None = None
   charging: bool = False
+  estimated_percent: int | None = None
 
   @property
   def battery_percent(self):
-    if self.battery_level in (2, 3, 4):
-      return self.battery_level * 25
+    if self.battery_level not in (2, 3, 4):
+      return None
 
-    return None
+    if self.estimated_percent is not None:
+      return self.estimated_percent
+
+    return self.battery_level * 25
 
   @property
   def critical(self):
@@ -53,12 +57,19 @@ def get_device_indicator(state):
   if level not in colors:
     level = None
 
+  estimate = getattr(state, "battery_estimated_percent", None)
+
   return DeviceIndicator(
     status="powered_on",
     icon="battery",
     color=colors.get(level, GRAY),
     battery_level=level,
     charging=state.battery_status == "charging",
+    estimated_percent=(
+      round(estimate)
+      if estimate is not None and level in (2, 3, 4)
+      else None
+    ),
   )
 
 class BatteryWarning:

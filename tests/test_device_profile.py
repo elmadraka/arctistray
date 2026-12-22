@@ -22,6 +22,7 @@ class TestProfileLoading:
     assert config.dongle_id == 0x220e
     assert config.headset_id == 0x220c
     assert set(config.interfaces) == {3, 4, 5}
+    assert config.battery_autonomy_hours == 30
 
 
   def test_load_profile_preserves_on_off_keys(self):
@@ -246,6 +247,26 @@ class TestProfileValidation:
     del polling[missing_key]
 
     with pytest.raises(ValueError, match="must be provided together"):
+      validate(profile_data)
+
+  def test_battery_autonomy_is_optional(self, profile_data):
+    del profile_data["device"]["battery_autonomy_hours"]
+
+    assert validate(profile_data).battery_autonomy_hours is None
+
+  @pytest.mark.parametrize(
+    "autonomy",
+    [0, -1, "30", True, float("inf"), float("nan"), None],
+  )
+  def test_rejects_invalid_battery_autonomy(
+    self, profile_data, autonomy
+  ):
+    profile_data["device"]["battery_autonomy_hours"] = autonomy
+
+    with pytest.raises(
+      ValueError,
+      match="device.battery_autonomy_hours",
+    ):
       validate(profile_data)
 
 # END TestProfileValidation

@@ -11,6 +11,7 @@ from typing import Any, Callable, Mapping
 
 from connection_manager import ConnectionManager
 from device_profile import load_device_profile
+from battery_estimator import BatteryEstimator
 
 
 logger = logging.getLogger(__name__)
@@ -28,6 +29,8 @@ class DeviceState:
   mixdial_game: int | None = None
   mixdial_chat: int | None = None
   pnp_device: PnPDeviceState | None = None
+  battery_estimated_percent: float | None = None
+  battery_autonomy_hours: float | None = None
 
 @dataclass(frozen=True, slots=True)
 class PnPDeviceState:
@@ -45,13 +48,38 @@ class ArctisDevice:
     self,
     profile: str,
     on_event: Callable[[DeviceEvent], None] | None = None,
+    *,
+    battery_estimated_percent: float | None = None,
+    battery_autonomy_hours: float | None = None,
   ):
     self._config = load_device_profile(profile)
     self._message_queue = queue.Queue()
     self._on_event = on_event
     self._listeners = []
     self._listeners_lock = threading.RLock()
-    self._state = DeviceState()
+    nominal_autonomy = self._config.battery_autonomy_hours
+    self._battery_estimator = None
+
+    if nominal_autonomy is not None:
+      self._battery_estimator = BatteryEstimator(
+        autonomy_hours=(
+          battery_autonomy_hours
+          if battery_autonomy_hours is not None
+          else nominal_autonomy
+        ),
+        estimated_percent=battery_estimated_percent,
+      )
+
+    estimator = self._battery_estimator
+
+    self._state = DeviceState(
+      battery_estimated_percent=(
+        estimator.estimated_percent if estimator else None
+      ),
+      battery_autonomy_hours=(
+        estimator.autonomy_hours if estimator else None
+      ),
+    )
     self._mixdial_debounce = 0.1
     self._pending_mixdial: dict[str, tuple[int, float]] = {}
     self._reported_battery_status = None
@@ -265,7 +293,10 @@ class ArctisDevice:
           usb,
         )
 
-    valid_fields = set(DeviceState.__dataclass_fields__)
+    valid_fields = set(DeviceState.__dataclass_fields__) - {
+      "battery_estimated_percent",
+      "battery_autonomy_hours",
+    }
 
     unknown_fields = normalized_status.keys() - valid_fields
 
@@ -360,6 +391,21 @@ class ArctisDevice:
       battery_status=self._resolve_battery_status(new_state),
     )
 
+    estimator = self._battery_estimator
+
+    if estimator is not None:
+      estimator.update(
+        new_state,
+        now=time.monotonic(),
+        confirmed_level=updates.get("battery_level"),
+      )
+
+      new_state = replace(
+        new_state,
+        battery_estimated_percent=estimator.estimated_percent,
+        battery_autonomy_hours=estimator.autonomy_hours,
+      )
+
     if (
       previous_state.headset_on != new_state.headset_on
       or previous_state.battery_level != new_state.battery_level
@@ -426,6 +472,7 @@ class ArctisDevice:
       ("usb_connected", "usb_connection_changed"),
       ("battery_level", "battery_changed"),
       ("battery_status", "battery_status_changed"),
+      ("battery_estimated_percent", "battery_estimate_changed"),
     )
 
     for field, event_type in event_fields:

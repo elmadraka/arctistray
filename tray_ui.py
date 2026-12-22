@@ -855,7 +855,7 @@ class TrayPanel(QWidget):
 
       elif indicator.battery_percent is not None:
         value = f"{indicator.battery_percent} %"
-
+        
       else:
         value = "—"
 

@@ -157,6 +157,8 @@ def run_application(args, qt_args):
   device = ArctisDevice(
     "arctis_7_plus.yml",
     on_event=on_device_event,
+    battery_estimated_percent=settings.battery_estimated_percent,
+    battery_autonomy_hours=settings.battery_autonomy_hours,
   )
 
   audio_controller = AudioController(
@@ -193,6 +195,35 @@ def run_application(args, qt_args):
 
     settings = updated_settings
     audio_controller.update_settings(settings)
+
+  def save_battery_estimate(state):
+    nonlocal settings
+
+    autonomy = getattr(
+      state,
+      "battery_autonomy_hours",
+      None,
+    )
+
+    if autonomy is None:
+      return
+
+    updated_settings = replace(
+      settings,
+      battery_estimated_percent=state.battery_estimated_percent,
+      battery_autonomy_hours=autonomy,
+    )
+
+    if updated_settings == settings:
+      return
+
+    try:
+      save_settings(updated_settings)
+    except OSError:
+      logger.exception("Failed to save battery estimate.")
+      return
+
+    settings = updated_settings
 
   def on_restore_output_changed(index):
     apply_settings(replace(
@@ -258,6 +289,12 @@ def run_application(args, qt_args):
 
       if event == "device":
         device_changed = True
+
+        if (
+          not payload.dongle_connected
+          or payload.headset_on == "off"
+        ):
+          save_battery_estimate(payload)
 
         if battery_warning.update(payload):
           notify_low_battery = True
@@ -325,7 +362,8 @@ def run_application(args, qt_args):
   def stop_components():
     audio_controller.stop()
     device.stop()
-
+    save_battery_estimate(device.state)
+    
   app.aboutToQuit.connect(stop_components)
 
   interrupt_requested = [False]

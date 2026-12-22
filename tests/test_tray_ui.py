@@ -319,6 +319,7 @@ def test_panel_mixdial(changes, expected):
     ({"battery_level": 1}, "Encendidos", "—", True),
     ({"headset_on": "off"}, "Apagados", "", False),
     ({"dongle_connected": False}, "Sin conexión", "", False),
+    ({"battery_estimated_percent": 68.4}, "Encendidos", "68 %", True),
   ],
 )
 def test_panel_device_indicator(changes, status, value, visible):

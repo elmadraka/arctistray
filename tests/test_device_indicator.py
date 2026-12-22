@@ -170,3 +170,38 @@ def test_battery_warning_resets_on_disconnect(
     make_state(battery_level=0),
     output_activated=True,
   ) is True
+
+@pytest.mark.parametrize(
+  ("level", "estimate", "expected"),
+  [
+    (4, 91.2, 91),
+    (3, 68.4, 68),
+    (2, 32.8, 33),
+    (3, None, 75),
+    (0, 25.0, None),
+    (1, 68.0, None),
+    (None, 68.0, None),
+  ],
+)
+def test_estimated_battery_display(level, estimate, expected):
+  indicator = get_device_indicator(make_state(
+    battery_level=level,
+    battery_estimated_percent=estimate,
+  ))
+
+  assert indicator.battery_percent == expected
+  assert indicator.battery_level == (
+    level if level in (0, 2, 3, 4) else None
+  )
+  assert indicator.critical is (level == 0)
+
+def test_battery_estimate_rounding():
+  first = get_device_indicator(make_state(
+    battery_estimated_percent=68.2,
+  ))
+
+  second = get_device_indicator(make_state(
+    battery_estimated_percent=68.1,
+  ))
+
+  assert first == second

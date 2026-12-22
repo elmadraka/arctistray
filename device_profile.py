@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any
 import yaml
+import math
 
 def _freeze_value(value):
   if isinstance(value, Mapping):
@@ -41,6 +42,7 @@ class DeviceConfig:
   headset_id: int
   hid: HIDConfig
   interfaces: Mapping[int, InterfaceConfig]
+  battery_autonomy_hours: float | None = None
 
 class YAML12SafeLoader(yaml.SafeLoader):
   yaml_implicit_resolvers = {
@@ -151,6 +153,7 @@ def _validate_device_identity(device):
       "hid",
       "interfaces",
     },
+    optional={"battery_autonomy_hours"},
   )
 
   name = device["name"]
@@ -717,6 +720,24 @@ def _build_device_config(data):
   hid = _validate_hid_config(device["hid"])
   interfaces = _validate_interfaces(device["interfaces"])
 
+  battery_autonomy_hours = None
+
+  if "battery_autonomy_hours" in device:
+    battery_autonomy_hours = _require_number(
+      device["battery_autonomy_hours"],
+      "device.battery_autonomy_hours",
+    )
+
+    if (
+      not math.isfinite(battery_autonomy_hours)
+      or battery_autonomy_hours <= 0
+    ):
+      raise ValueError(
+        "device.battery_autonomy_hours must be positive and finite"
+      )
+
+    battery_autonomy_hours = float(battery_autonomy_hours)
+
   return DeviceConfig(
     name=name,
     vendor_id=vendor_id,
@@ -724,6 +745,7 @@ def _build_device_config(data):
     headset_id=headset_id,
     hid=hid,
     interfaces=interfaces,
+    battery_autonomy_hours=battery_autonomy_hours,
   )
 
 def load_device_profile(device_name):

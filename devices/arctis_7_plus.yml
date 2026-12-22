@@ -3,6 +3,7 @@ device:
   vendor_id: 0x1038
   dongle_id: 0x220e # Arctis 7+ wireless dongle
   headset_id: 0x220c # Arctis 7+ USB headset
+  battery_autonomy_hours: 30
 
   # Untested dongle IDs:
   # - 0x2212  # Arctis 7+ PS5
