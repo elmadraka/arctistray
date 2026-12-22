@@ -53,6 +53,7 @@ device:
           offset: 2
           min: 0x00
           max: 0x04
+          requires_valid: battery_status
 
         status:
           offset: 3

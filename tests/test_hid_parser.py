@@ -289,7 +289,6 @@ class TestIF3StatusParsing:
     assert result == {
       "status": {
         "headset": "on",
-        "battery_level": 0,
         "mixdial_game": 0,
         "mixdial_chat": 0,
       }
@@ -316,6 +315,53 @@ class TestIF3StatusParsing:
         "mixdial_chat": 0,
       }
     }
+
+  @pytest.mark.parametrize(
+    ("power", "level", "expected"),
+    [
+      (0x01, 0x00, "off"),
+      (0x03, 0x00, "on"),
+      (0x01, 0x02, "off"),
+      (0x03, 0x02, "on"),
+    ],
+  )
+  def test_if3_ignores_unconfirmed_battery(
+    self, profile, power, level, expected
+  ):
+    parser = make_parser(profile, 3)
+
+    report = make_report(
+      0xb0,
+      {
+        1: power,
+        2: level,
+        3: 0x00,
+        4: 0xff,
+        5: 0xff,
+      },
+    )
+
+    assert parser.parse(report) == {
+      "status": {
+        "headset": expected,
+      }
+    }
+
+  def test_if3_accepts_confirmed_critical_battery(self, profile):
+    parser = make_parser(profile, 3)
+
+    report = make_report(
+      0xb0,
+      {
+        1: 0x03,
+        2: 0x00,
+        3: 0x03,
+        4: 100,
+        5: 100,
+      },
+    )
+
+    assert parser.parse(report)["status"]["battery_level"] == 0
 
   # END TestIF3StatusParsing
 

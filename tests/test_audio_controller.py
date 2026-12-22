@@ -1765,6 +1765,88 @@ class TestAutomaticDeviceSwitching:
         },
       ]
 
+  def test_unchanged_default_device_does_not_activate_manual_override(self):
+    controller = create_controller(FakeAudioDiscovery())
+
+    controller._set_state(
+      default_output=audio_controller.DefaultAudioDevices(
+        console="speakers",
+      )
+    )
+
+    controller._process_default_device_changed({
+      "flow": "output",
+      "role": "console",
+      "endpoint_id": "speakers",
+    })
+
+    assert controller.state.manual_output_override is False
+
+  @pytest.mark.parametrize(
+    ("endpoint_id", "expected_switch"),
+    [
+      ("arctis-output", True),
+      ("another-output", False),
+    ],
+  )
+  def test_external_default_change_during_pnp_resolution(
+    self, endpoint_id, expected_switch
+  ):
+    discovery = FakeAudioDiscovery()
+
+    discovery.default_devices["output"] = {
+      "console": "speakers",
+      "multimedia": "speakers",
+      "communications": "speakers",
+    }
+
+    device = FakeArctisDevice(
+      SimpleNamespace(
+        headset_on="on",
+        pnp_device=None,
+      )
+    )
+
+    controller = create_controller(discovery, device)
+
+    controller._process_refresh_finished({
+      "status": "ready",
+      "catalog": {
+        "devices": [],
+        "outputs": [
+          {
+            "id": "arctis-output",
+            "pnp_instance_id": "arctis-render",
+            "available": True,
+          },
+        ],
+        "inputs": [],
+      },
+    })
+
+    controller._process_default_device_changed({
+      "flow": "output",
+      "role": "communications",
+      "endpoint_id": endpoint_id,
+    })
+
+    device.state.pnp_device = SimpleNamespace(
+      audio_render_instance_id="arctis-render",
+      audio_capture_instance_id=None,
+    )
+
+    controller._process_device_event(
+      SimpleNamespace(
+        event_type="pnp_device_connected",
+        state=device.state,
+      )
+    )
+
+    assert bool(discovery.set_default_device_calls) == expected_switch
+    assert controller.state.manual_output_override == (
+      not expected_switch
+    )
+
 # END TestAutomaticDeviceSwitching
 
 class TestConfiguredOutputRestoration:

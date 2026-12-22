@@ -624,7 +624,7 @@ def _validate_semantic_node(data, path, report_size):
           value, item_path
         )
 
-      elif key == "action":
+      elif key in {"action", "requires_valid"}:
         if not isinstance(value, str) or not value.strip():
           raise ValueError(
             f"{item_path} must be a non-empty string"

@@ -298,6 +298,12 @@ def run_application(args, qt_args):
       indicator = get_device_indicator(device.state)
 
       if indicator.critical:
+        logger.debug(
+          "Showing low battery notification: level=%r charging=%r",
+          indicator.battery_level,
+          indicator.charging,
+        )
+
         show_app_notification(
           "battery_low",
           indicator=indicator,

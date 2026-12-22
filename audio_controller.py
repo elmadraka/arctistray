@@ -69,6 +69,10 @@ class AudioController:
       "input": None,
     }
     self._pending_default_device_changes = {}
+    self._external_default_changes = {
+      "output": {},
+      "input": {},
+    }
     self._state_lock = threading.RLock()
 
     self._listeners = []
@@ -328,15 +332,54 @@ class AudioController:
 
     return False
 
+  def _has_conflicting_override(self, flow, endpoint_id):
+    if not getattr(self.state, f"manual_{flow}_override"):
+      return False
+
+    if self._original_devices[flow] is not None:
+      return True
+
+    changes = self._external_default_changes[flow]
+
+    if changes and all(
+      value == endpoint_id
+      for value in changes.values()
+    ):
+      self._set_state(**{
+        f"manual_{flow}_override": False,
+      })
+
+      changes.clear()
+
+      logger.debug(
+        "External default changes match automatic %s target: %s",
+        flow,
+        endpoint_id,
+      )
+
+      return False
+
+    return True
+
   def _activate_audio_devices(self, headset_on):
     output_id = self.state.arctis_endpoints.output_id
 
+    if headset_on == "on":
+      logger.debug(
+        "Audio activation check: output=%r manual_override=%s defaults_loaded=%s",
+        output_id,
+        self.state.manual_output_override,
+        "output" in self._default_devices_loaded,
+      )
+
     if (
       headset_on != "on"
-      or self.state.manual_output_override
       or "output" not in self._default_devices_loaded
       or not output_id
     ):
+      return
+
+    if self._has_conflicting_override("output", output_id):
       return
 
     self._save_original_devices("output")
@@ -363,7 +406,6 @@ class AudioController:
   def _activate_configured_input(self):
     if (
       not self._settings.auto_input
-      or self.state.manual_input_override
       or "input" not in self._default_devices_loaded
     ):
       return
@@ -374,6 +416,9 @@ class AudioController:
     )
 
     if input_id is None:
+      return
+
+    if self._has_conflicting_override("input", input_id):
       return
 
     self._save_original_devices("input")
@@ -517,9 +562,6 @@ class AudioController:
     change = (flow, role, endpoint_id)
     deadline = self._pending_default_device_changes.get(change)
 
-    if deadline is None:
-      self._set_state(**{f"manual_{flow}_override": True})
-
     field = "default_output" if flow == "output" else "default_input"
 
     with self._state_lock:
@@ -530,12 +572,30 @@ class AudioController:
       )
 
       if updated_defaults == defaults:
+        logger.debug(
+          "Ignoring unchanged default device: flow=%s role=%s endpoint=%r",
+          flow,
+          role,
+          endpoint_id,
+        )
         return
 
-      self._state = replace(
-        self._state,
-        **{field: updated_defaults},
-      )
+      changes = {field: updated_defaults}
+
+      if deadline is None:
+        changes[f"manual_{flow}_override"] = True
+        self._external_default_changes[flow][role] = endpoint_id
+
+      self._state = replace(self._state, **changes)
+
+    logger.debug(
+      "Default device changed: flow=%s role=%s previous=%r current=%r external=%s",
+      flow,
+      role,
+      getattr(defaults, role),
+      endpoint_id,
+      deadline is None,
+    )
 
     self._emit(
       "default_device_changed",
@@ -663,10 +723,14 @@ class AudioController:
     """Process an ArctisDevice event."""
     if event.event_type == "headset_power_changed":
       if event.state.headset_on == "on":
+        for changes in self._external_default_changes.values():
+          changes.clear()
+
         self._set_state(
           manual_output_override=False,
           manual_input_override=False,
         )
+
         self._activate_audio_devices(event.state.headset_on)
 
       elif event.state.headset_on == "off":

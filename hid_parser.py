@@ -16,6 +16,7 @@ class FieldRule:
   min_value: int | None = None
   max_value: int | None = None
   values: Mapping[Any, int] | None = None
+  requires_valid: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -149,6 +150,7 @@ class HIDParser:
           "max",
           "values",
           "action",
+          "requires_valid",
         }:
           continue
 
@@ -182,6 +184,7 @@ class HIDParser:
       min_value=definition.get("min"),
       max_value=definition.get("max"),
       values=definition.get("values"),
+      requires_valid=definition.get("requires_valid"),
     )
 
   def parse(self, report):
@@ -200,15 +203,45 @@ class HIDParser:
     actions = []
 
     for rule in matching_rules:
+      parsed_fields = {}
+
       for field in rule.fields:
         value = self._parse_field(field, report)
 
         if value is not _INVALID_VALUE:
-          status[field.name] = value
+          parsed_fields[field.name] = value
+
+      for field in rule.fields:
+        if field.name not in parsed_fields:
+          continue
+
+        if (
+          field.requires_valid is not None
+          and field.requires_valid not in parsed_fields
+        ):
+          logger.debug(
+            "Ignoring field: interface=%s field=%s requires_valid=%s",
+            self._interface_config.interface_id,
+            field.name,
+            field.requires_valid,
+          )
+          continue
+
+        status[field.name] = parsed_fields[field.name]
 
       actions.extend(
         action.name
         for action in rule.actions
+      )
+
+    if logger.isEnabledFor(logging.DEBUG) and (
+      "battery_level" in status or "battery_status" in status
+    ):
+      logger.debug(
+        "HID battery report: interface=%s report_prefix=%s status=%r",
+        self._interface_config.interface_id,
+        self._format_prefix(report),
+        status,
       )
 
     if len(actions) > 1:

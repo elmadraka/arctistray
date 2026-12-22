@@ -360,6 +360,21 @@ class ArctisDevice:
       battery_status=self._resolve_battery_status(new_state),
     )
 
+    if (
+      previous_state.headset_on != new_state.headset_on
+      or previous_state.battery_level != new_state.battery_level
+      or previous_state.battery_status != new_state.battery_status
+    ):
+      logger.debug(
+        "Battery state: headset=%r -> %r level=%r -> %r status=%r -> %r",
+        previous_state.headset_on,
+        new_state.headset_on,
+        previous_state.battery_level,
+        new_state.battery_level,
+        previous_state.battery_status,
+        new_state.battery_status,
+      )
+
     if new_state != previous_state:
       self._state = new_state
       self._emit_status_events(
